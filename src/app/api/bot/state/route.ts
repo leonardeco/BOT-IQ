@@ -6,7 +6,11 @@ import { auth } from "@/lib/auth";
 import { getDb } from "@/db";
 import { botConfig, tradeLog } from "@/db/schema";
 import { evaluateRisk } from "@/lib/risk";
-import { analyzeCandles, generateDemoCandles } from "@/lib/indicators";
+import {
+  analyzeCandles,
+  generateDemoCandles,
+  scanChartSignalMarkers,
+} from "@/lib/indicators";
 
 function computeSimulatedMood(rsi: number, pair: string): number {
   const hash = pair.split("").reduce((a, c) => a + c.charCodeAt(0), 0);
@@ -152,26 +156,41 @@ export async function GET(request: NextRequest) {
     false
   );
   const analysis = analyzeCandles(candles, cfg.strategy, cfg.strategyParams);
+  const chartMarkers = scanChartSignalMarkers(
+    candles,
+    cfg.strategy,
+    cfg.strategyParams,
+    34
+  );
   const tradersMoodCallPct = computeSimulatedMood(
     analysis.indicators.rsi ?? 50,
     displayPair
   );
 
-  // Build Multi-Asset Market Radar (Payouts + Traders Mood + RSI)
-  const radarPairs = ["EURUSD", "GBPUSD", "USDJPY", "EURJPY", "BTCUSD", "XAUUSD"];
+  // Build Multi-Asset Market Radar + Ranked Active Entry Signals
+  const radarPairs = [
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY",
+    "EURJPY",
+    "BTCUSD",
+    "ETHUSD",
+    "XAUUSD",
+  ];
   const radar = radarPairs.map((basePair, idx) => {
     const fullPair =
-      cfg.preferOtc && !basePair.startsWith("BTC")
+      cfg.preferOtc && !basePair.startsWith("BTC") && !basePair.startsWith("ETH")
         ? `${basePair}-OTC`
         : basePair;
     const c =
       basePair === selectedPair.replace("-OTC", "")
         ? candles
-        : generateDemoCandles(fullPair, 35, cfg.timeframeSeconds || 60, false);
+        : generateDemoCandles(fullPair, 45, cfg.timeframeSeconds || 60, false);
     const a = analyzeCandles(c, cfg.strategy, cfg.strategyParams);
     const rsiVal = a.indicators.rsi ?? 50;
     const moodCall = computeSimulatedMood(rsiVal, fullPair);
     const payout = 84 + ((idx * 3 + Math.floor(Date.now() / 60000)) % 9);
+    const lastPrice = c[c.length - 1]?.close ?? 1.0;
 
     return {
       basePair,
@@ -180,8 +199,18 @@ export async function GET(request: NextRequest) {
       rsi: rsiVal,
       moodCallPct: moodCall,
       signal: a.signal,
+      setupState: a.setupState,
+      confidence: a.confidence,
+      reason: a.reason,
+      entryPrice: Number(
+        lastPrice.toFixed(lastPrice > 500 ? 2 : lastPrice > 20 ? 3 : 5)
+      ),
     };
   });
+
+  const activeEntrySignals = radar
+    .filter((r) => r.signal !== null || r.setupState === "PREPARE")
+    .sort((a, b) => b.confidence - a.confidence);
 
   // Never send encrypted secrets to browser
   const { iqPasswordEncrypted, iqSsidEncrypted, ...safeConfig } = cfg;
@@ -205,8 +234,10 @@ export async function GET(request: NextRequest) {
       pair: displayPair,
       candles,
       analysis,
+      chartMarkers,
       tradersMoodCallPct,
       radar,
+      activeEntrySignals,
     },
     trades,
   });

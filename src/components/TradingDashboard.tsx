@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -27,10 +27,20 @@ import {
   Radio,
   Eye,
   EyeOff,
+  Bell,
+  BellOff,
+  Clock,
+  ArrowUpCircle,
+  ArrowDownCircle,
+  Code2,
 } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { CandlestickChart } from "./CandlestickChart";
-import type { Candle, SignalAnalysis } from "@/lib/indicators";
+import type {
+  Candle,
+  ChartSignalMarker,
+  SignalAnalysis,
+} from "@/lib/indicators";
 import type { StrategyParams } from "@/db/schema";
 import type { RiskDecision } from "@/lib/risk";
 
@@ -80,6 +90,10 @@ interface RadarItem {
   rsi: number;
   moodCallPct: number;
   signal: "CALL" | "PUT" | null;
+  setupState: "ENTER_NOW" | "PREPARE" | "SCANNING";
+  confidence: number;
+  reason: string;
+  entryPrice: number;
 }
 
 interface TradeDTO {
@@ -135,8 +149,10 @@ interface DashboardStateResponse {
     pair: string;
     candles: Candle[];
     analysis: SignalAnalysis;
+    chartMarkers: ChartSignalMarker[];
     tradersMoodCallPct: number;
     radar: RadarItem[];
+    activeEntrySignals: RadarItem[];
   };
   trades: TradeDTO[];
 }
@@ -158,6 +174,58 @@ const AVAILABLE_MARKETS = [
   { id: "crypto", label: "Cripto" },
 ];
 
+function playSignalChime(isCall: boolean) {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(isCall ? 660 : 520, ctx.currentTime);
+    osc.frequency.setValueAtTime(isCall ? 880 : 390, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.38);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.4);
+  } catch {
+    // Ignore browser autoplay restrictions until user interacts
+  }
+}
+
+function buildQuadcodeLuaScript(params: StrategyParams): string {
+  return `-- BOT-IQ Pro | Pegar en IQ Option -> Indicadores -> Scripts -> Add new script
+instrument { name = "BOT-IQ Pro Signals", short_name = "BOT_IQ", overlay = true }
+
+bb_period = input(${params.bbPeriod}, "Periodo BB", input.integer, 5, 100, 1)
+bb_mult   = input(${params.bbStd}, "Desviacion BB", input.double, 0.5, 5.0, 0.1)
+rsi_len   = input(${params.rsiPeriod}, "Periodo RSI", input.integer, 2, 100, 1)
+rsi_os    = input(${params.rsiOversold + 2}, "RSI Sobreventa (CALL)", input.integer, 5, 48, 1)
+rsi_ob    = input(${params.rsiOverbought - 2}, "RSI Sobrecompra (PUT)", input.integer, 52, 95, 1)
+
+basis = sma(close, bb_period)
+dev   = bb_mult * stdev(close, bb_period)
+upper = basis + dev
+lower = basis - dev
+r     = rsi(close, rsi_len)
+
+plot(upper, "BB Sup", "#22d3ee", 1)
+plot(lower, "BB Inf", "#22d3ee", 1)
+plot(ema(close, ${params.emaFast}), "EMA ${params.emaFast}", "#fbbf24", 1)
+plot(ema(close, ${params.emaSlow}), "EMA ${params.emaSlow}", "#c084fc", 1)
+
+call_sig = (low <= lower or close <= lower) and (r <= rsi_os)
+put_sig  = (high >= upper or close >= upper) and (r >= rsi_ob)
+
+plot_shape(call_sig, "CALL", shape_style.arrowup, shape_size.large, "#10b981", shape_location.belowbar, 0, "CALL", "#10b981")
+plot_shape(put_sig, "PUT", shape_style.arrowdown, shape_size.large, "#ef4444", shape_location.abovebar, 0, "PUT", "#ef4444")`;
+}
+
 export function TradingDashboard({
   user,
 }: {
@@ -173,6 +241,9 @@ export function TradingDashboard({
   const [ticking, setTicking] = useState(false);
   const [btLoading, setBtLoading] = useState(false);
   const [btResult, setBtResult] = useState<BacktestResult | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [secondsLeft, setSecondsLeft] = useState(60);
+  const lastAlertedKeyRef = useRef<string>("");
   const [toast, setToast] = useState<{
     type: "ok" | "err";
     text: string;
@@ -215,6 +286,35 @@ export function TradingDashboard({
     fetchState(true);
   }, [fetchState]);
 
+  // Real-time 1-second candle countdown clock so user knows exact second to enter
+  useEffect(() => {
+    const tf = data?.config.timeframeSeconds || 60;
+    const updateClock = () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const rem = tf - (nowSec % tf);
+      setSecondsLeft(rem);
+    };
+    updateClock();
+    const timer = setInterval(updateClock, 1000);
+    return () => clearInterval(timer);
+  }, [data?.config.timeframeSeconds]);
+
+  // Play chime when a fresh CALL/PUT entry signal appears
+  useEffect(() => {
+    if (!soundEnabled || !data) return;
+    const topSig =
+      data.marketPreview.activeEntrySignals?.find((s) => s.signal !== null) ||
+      null;
+    if (topSig && topSig.signal) {
+      const minuteBucket = Math.floor(Date.now() / 60000);
+      const alertKey = `${topSig.pair}:${topSig.signal}:${minuteBucket}`;
+      if (lastAlertedKeyRef.current !== alertKey) {
+        lastAlertedKeyRef.current = alertKey;
+        playSignalChime(topSig.signal === "CALL");
+      }
+    }
+  }, [data, soundEnabled]);
+
   useEffect(() => {
     const interval = setInterval(async () => {
       if (
@@ -234,26 +334,56 @@ export function TradingDashboard({
   }, [data?.config.isRunning, data?.config.executionMode, fetchState]);
 
   async function handleToggleBot() {
-    if (!data) return;
+    if (!data || !form) return;
     setSaving(true);
     try {
+      const nextRunning = !data.config.isRunning;
+
+      // Auto-save any pending form changes before starting the bot
+      if (nextRunning) {
+        const savePayload: Record<string, unknown> = { ...form };
+        if (iqPasswordInput.trim().length > 0) {
+          savePayload.iqPassword = iqPasswordInput.trim();
+        }
+        if (iqSsidInput.trim().length > 0) {
+          savePayload.iqSsid = iqSsidInput.trim();
+        }
+        const saveRes = await fetch("/api/bot/config", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(savePayload),
+        });
+        if (saveRes.ok) {
+          setIqPasswordInput("");
+          setIqSsidInput("");
+        }
+      }
+
       const res = await fetch("/api/bot/config", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "toggle_bot",
-          isRunning: !data.config.isRunning,
+          isRunning: nextRunning,
         }),
       });
       const json = await res.json();
       if (!res.ok) {
         notify("err", json.error || "No se pudo cambiar el estado del bot.");
       } else {
+        // Trigger immediate scan & trade tick upon starting in CLOUD_DEMO mode
+        if (json.isRunning && form.executionMode === "CLOUD_DEMO") {
+          await fetch("/api/bot/tick", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({}),
+          }).catch(() => {});
+        }
         notify(
           "ok",
           json.isRunning
-            ? "Bot activado y monitoreando entradas."
-            : "Bot pausado correctamente."
+            ? "Bot iniciado: escaneando pares y señales en vivo."
+            : "Bot detenido correctamente."
         );
         await fetchState(true);
       }
@@ -391,6 +521,19 @@ export function TradingDashboard({
   const callMood = marketPreview.tradersMoodCallPct ?? 54;
   const putMood = 100 - callMood;
 
+  // Featured live signal: prefer current pair if active, else best confirmed signal across all pairs
+  const currentPairRadar = marketPreview.radar?.find(
+    (r) => r.basePair === selectedPair
+  );
+  const topSignal =
+    (currentPairRadar?.signal ? currentPairRadar : null) ||
+    marketPreview.activeEntrySignals?.find((s) => s.signal !== null) ||
+    marketPreview.activeEntrySignals?.[0] ||
+    null;
+
+  const isActionWindow = secondsLeft <= 10 || secondsLeft >= (config.timeframeSeconds || 60) - 5;
+  const fmtCountdown = `${String(Math.floor(secondsLeft / 60)).padStart(2, "0")}:${String(secondsLeft % 60).padStart(2, "0")}`;
+
   return (
     <div className="min-h-[100dvh] bg-[#070b14] text-slate-100 pb-28 sm:pb-14">
       {/* Top Navigation */}
@@ -414,11 +557,6 @@ export function TradingDashboard({
                 >
                   {config.accountType === "PRACTICE" ? "DEMO" : "REAL"}
                 </span>
-                <span className="hidden md:inline-flex text-[11px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
-                  {config.executionMode === "CLOUD_DEMO"
-                    ? "Simulador Nube"
-                    : "Motor IQ Option v2"}
-                </span>
               </div>
               <p className="text-[11px] text-slate-400 truncate">
                 {user.name} · {user.email}
@@ -427,6 +565,27 @@ export function TradingDashboard({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSoundEnabled((prev) => !prev)}
+              title={
+                soundEnabled
+                  ? "Alerta sonora activada"
+                  : "Alerta sonora silenciada"
+              }
+              className={`p-2 rounded-xl border transition ${
+                soundEnabled
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                  : "bg-slate-900 border-slate-800 text-slate-500"
+              }`}
+            >
+              {soundEnabled ? (
+                <Bell className="w-4 h-4" />
+              ) : (
+                <BellOff className="w-4 h-4" />
+              )}
+            </button>
+
             {user.isAdmin && (
               <Link
                 href="/admin"
@@ -503,44 +662,147 @@ export function TradingDashboard({
       )}
 
       <main className="max-w-7xl mx-auto px-3.5 sm:px-6 mt-4 sm:mt-6 space-y-4 sm:space-y-6">
-        {/* Live Engine Status Bar */}
-        <div className="p-3 sm:p-3.5 rounded-2xl bg-[#0f1626] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-start sm:items-center gap-2 text-xs sm:text-sm">
-            <span
-              className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 sm:mt-0 ${
-                config.isRunning
-                  ? "bg-emerald-400 animate-ping"
-                  : config.workerStatus === "paused_risk"
-                    ? "bg-amber-400"
-                    : "bg-slate-500"
-              }`}
-            />
-            <span className="text-slate-300 leading-snug">
-              <strong className="text-slate-100">Estado:</strong>{" "}
-              {config.workerMessage || "En espera"}
-            </span>
-          </div>
-          <div className="text-[11px] sm:text-xs text-slate-400 font-mono flex items-center gap-3 pl-4 sm:pl-0">
-            <span>
-              RSI({config.strategyParams.rsiPeriod}):{" "}
-              <strong className="text-cyan-300">
-                {marketPreview.analysis.indicators.rsi ?? "--"}
-              </strong>
-            </span>
-            <span>
-              Señal:{" "}
-              <strong
-                className={
-                  marketPreview.analysis.signal === "CALL"
-                    ? "text-emerald-400"
-                    : marketPreview.analysis.signal === "PUT"
-                      ? "text-red-400"
-                      : "text-slate-400"
-                }
+        {/* ============================================================ */}
+        {/* LIVE ENTRY ASSISTANT HUD (¿CUÁNDO Y DÓNDE ENTRAR AHORA?)     */}
+        {/* ============================================================ */}
+        <div
+          className={`p-4 sm:p-5 rounded-2xl border transition-all ${
+            topSignal?.signal === "CALL"
+              ? "bg-emerald-500/10 border-emerald-500/50 shadow-lg shadow-emerald-500/10"
+              : topSignal?.signal === "PUT"
+                ? "bg-red-500/10 border-red-500/50 shadow-lg shadow-red-500/10"
+                : topSignal?.setupState === "PREPARE"
+                  ? "bg-amber-500/10 border-amber-500/40"
+                  : "bg-[#0f1626] border-slate-800"
+          }`}
+        >
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5">
+              <div
+                className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${
+                  topSignal?.signal === "CALL"
+                    ? "bg-emerald-500 text-slate-950"
+                    : topSignal?.signal === "PUT"
+                      ? "bg-red-500 text-white"
+                      : "bg-slate-800 text-cyan-400"
+                }`}
               >
-                {marketPreview.analysis.signal ?? "NEUTRAL"}
-              </strong>
-            </span>
+                {topSignal?.signal === "CALL" ? (
+                  <ArrowUpCircle className="w-6 h-6" />
+                ) : topSignal?.signal === "PUT" ? (
+                  <ArrowDownCircle className="w-6 h-6" />
+                ) : (
+                  <Activity className="w-5 h-5" />
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-900/90 text-slate-300">
+                    Asistente de Entrada en Vivo
+                  </span>
+                  {topSignal?.signal ? (
+                    <span
+                      className={`text-xs font-extrabold px-2.5 py-0.5 rounded-full animate-pulse ${
+                        topSignal.signal === "CALL"
+                          ? "bg-emerald-500 text-slate-950"
+                          : "bg-red-500 text-white"
+                      }`}
+                    >
+                      {isActionWindow
+                        ? `¡ENTRAR ${topSignal.signal} AHORA EN :00s!`
+                        : `SEÑAL ACTIVA: ${topSignal.signal} (${topSignal.confidence}%)`}
+                    </span>
+                  ) : topSignal?.setupState === "PREPARE" ? (
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950">
+                      PRE-ALERTA EN FORMACIÓN ({topSignal.pair})
+                    </span>
+                  ) : (
+                    <span className="text-xs text-slate-400">
+                      Escaneando 7 pares en busca de entrada de alta probabilidad...
+                    </span>
+                  )}
+                </div>
+
+                {topSignal ? (
+                  <div className="text-sm sm:text-base font-bold text-slate-100">
+                    Activo:{" "}
+                    <span className="text-cyan-300 font-mono">
+                      {topSignal.pair}
+                    </span>{" "}
+                    · Orden:{" "}
+                    <span
+                      className={
+                        topSignal.signal === "CALL"
+                          ? "text-emerald-400"
+                          : topSignal.signal === "PUT"
+                            ? "text-red-400"
+                            : "text-amber-300"
+                      }
+                    >
+                      {topSignal.signal === "CALL"
+                        ? "▲ SUBE (CALL)"
+                        : topSignal.signal === "PUT"
+                          ? "▼ BAJA (PUT)"
+                          : "⏳ PREPARAR"}
+                    </span>{" "}
+                    · Expiración:{" "}
+                    <span className="text-slate-200">
+                      {config.expirationMinutes} min
+                    </span>{" "}
+                    · Monto sugerido:{" "}
+                    <span className="text-emerald-300 font-mono">
+                      {stats.riskPreview.stakeAmount.toFixed(2)} USD
+                    </span>
+                  </div>
+                ) : (
+                  <div className="text-xs sm:text-sm text-slate-300">
+                    No entres todavía: ninguna vela cumple aún las reglas de{" "}
+                    <strong>{config.strategy.toUpperCase()}</strong>. Espera la
+                    alerta verde o roja.
+                  </div>
+                )}
+
+                <p className="text-xs text-slate-400">
+                  {topSignal ? topSignal.reason : config.workerMessage}
+                </p>
+              </div>
+            </div>
+
+            {/* Candle Countdown Timer + Quick Jump */}
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-between lg:justify-end gap-3 pt-2 lg:pt-0 border-t lg:border-t-0 border-slate-800/80">
+              <div className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#070b14] border border-slate-800">
+                <Clock
+                  className={`w-4 h-4 ${
+                    secondsLeft <= 10
+                      ? "text-amber-400 animate-spin"
+                      : "text-cyan-400"
+                  }`}
+                />
+                <div>
+                  <div className="text-[10px] uppercase text-slate-400 leading-none">
+                    Cierre de Vela
+                  </div>
+                  <div
+                    className={`font-mono font-extrabold text-sm ${
+                      secondsLeft <= 10 ? "text-amber-300" : "text-slate-100"
+                    }`}
+                  >
+                    {fmtCountdown}s
+                  </div>
+                </div>
+              </div>
+
+              {topSignal && topSignal.basePair !== selectedPair && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedPair(topSignal.basePair)}
+                  className="px-3.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition shrink-0"
+                >
+                  Ver {topSignal.pair} en Gráfico
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -635,20 +897,25 @@ export function TradingDashboard({
           </div>
         </div>
 
-        {/* Live Multi-Asset Market Radar (Payouts + Traders Mood + Signals) */}
+        {/* Live Multi-Asset Market Radar */}
         {marketPreview.radar && marketPreview.radar.length > 0 && (
-          <div className="flex lg:grid lg:grid-cols-6 gap-2.5 overflow-x-auto no-scrollbar pb-1">
+          <div className="flex lg:grid lg:grid-cols-7 gap-2 overflow-x-auto no-scrollbar pb-1">
             {marketPreview.radar.map((item) => {
               const active = selectedPair === item.basePair;
+              const hasSig = item.signal !== null;
               return (
                 <button
                   key={item.basePair}
                   type="button"
                   onClick={() => setSelectedPair(item.basePair)}
-                  className={`min-w-[148px] lg:min-w-0 p-3 rounded-xl border text-left transition shrink-0 ${
-                    active
-                      ? "bg-emerald-500/10 border-emerald-500/50"
-                      : "bg-[#0f1626] border-slate-800 hover:border-slate-700"
+                  className={`min-w-[140px] lg:min-w-0 p-3 rounded-xl border text-left transition shrink-0 ${
+                    hasSig && item.signal === "CALL"
+                      ? "bg-emerald-500/15 border-emerald-500"
+                      : hasSig && item.signal === "PUT"
+                        ? "bg-red-500/15 border-red-500"
+                        : active
+                          ? "bg-slate-800/80 border-cyan-400/60"
+                          : "bg-[#0f1626] border-slate-800 hover:border-slate-700"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1 mb-1">
@@ -664,13 +931,19 @@ export function TradingDashboard({
                     <span
                       className={
                         item.signal === "CALL"
-                          ? "text-emerald-400 font-bold"
+                          ? "text-emerald-300 font-extrabold"
                           : item.signal === "PUT"
-                            ? "text-red-400 font-bold"
-                            : "text-slate-500"
+                            ? "text-red-300 font-extrabold"
+                            : item.setupState === "PREPARE"
+                              ? "text-amber-300 font-bold"
+                              : "text-slate-500"
                       }
                     >
-                      {item.signal ?? "ESP"}
+                      {item.signal
+                        ? `● ${item.signal}`
+                        : item.setupState === "PREPARE"
+                          ? "ATENTO"
+                          : "ESP"}
                     </span>
                   </div>
                   <div className="mt-1.5 h-1.5 w-full rounded-full bg-red-500/40 overflow-hidden">
@@ -687,13 +960,13 @@ export function TradingDashboard({
 
         {/* Chart + Control Center Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
-          {/* Live Candlestick & Traders Mood */}
+          {/* Live Candlestick & Entry Arrows */}
           <div className="lg:col-span-7 p-4 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800 flex flex-col justify-between">
             <div>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3.5">
                 <h2 className="font-bold text-sm sm:text-base flex items-center gap-2">
                   <Activity className="w-4 h-4 text-emerald-400 shrink-0" />
-                  Velas, Bollinger & Traders Mood
+                  Gráfico de Entradas (Flechas CALL / PUT)
                 </h2>
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   {AVAILABLE_PAIRS.map((p) => (
@@ -715,6 +988,7 @@ export function TradingDashboard({
               <CandlestickChart
                 candles={marketPreview.candles}
                 pair={marketPreview.pair}
+                markers={marketPreview.chartMarkers}
                 bbPeriod={config.strategyParams.bbPeriod}
                 bbStd={config.strategyParams.bbStd}
                 emaFastPeriod={config.strategyParams.emaFast}
@@ -740,11 +1014,12 @@ export function TradingDashboard({
 
             <div className="mt-3.5 p-3 rounded-xl bg-[#070b14] border border-slate-800/90 text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
               <span className="leading-relaxed">
-                <strong>Diagnóstico ({config.strategy.toUpperCase()}):</strong>{" "}
+                <strong>Diagnóstico ({marketPreview.pair}):</strong>{" "}
                 {marketPreview.analysis.reason}
               </span>
               <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                Confianza: {marketPreview.analysis.confidence}%
+                RSI: {marketPreview.analysis.indicators.rsi ?? "--"} · Conf:{" "}
+                {marketPreview.analysis.confidence}%
               </span>
             </div>
           </div>
@@ -786,7 +1061,7 @@ export function TradingDashboard({
                 }`}
               >
                 <FlaskConical className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Lab/API</span>
+                <span className="truncate">Script/Lab</span>
               </button>
               <button
                 type="button"
@@ -1106,19 +1381,51 @@ export function TradingDashboard({
               )}
 
               {activeTab === "lab" && (
-                <div className="space-y-3.5">
-                  <div className="p-3.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2.5">
+                <div className="space-y-3">
+                  {/* IQ Option Native Quadcode Lua Script Generator */}
+                  <div className="p-3.5 rounded-xl bg-[#070b14] border border-emerald-500/30 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+                        <Code2 className="w-4 h-4" />
+                        Script Visual para IQ Option (Lua)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const lua = buildQuadcodeLuaScript(
+                            form.strategyParams
+                          );
+                          navigator.clipboard.writeText(lua);
+                          notify(
+                            "ok",
+                            "Script Lua copiado. Pégalo en IQ Option -> Indicadores -> Scripts."
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-bold transition"
+                      >
+                        <Copy className="w-3 h-3" /> Copiar Script
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Pégalo en <strong>IQ Option → Indicadores → Scripts → Add new script</strong>{" "}
+                      para ver las mismas flechas <strong>CALL / PUT</strong>{" "}
+                      directamente sobre tu gráfico de IQ Option.
+                    </p>
+                  </div>
+
+                  {/* Quantitative Backtester */}
+                  <div className="p-3.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-200">
-                        Backtester Cuantitativo (180 Velas)
+                        Backtester (180 Velas)
                       </span>
                       <button
                         type="button"
                         disabled={btLoading}
                         onClick={handleRunBacktest}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition"
+                        className="px-3 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px] transition"
                       >
-                        {btLoading ? "Calculando..." : "Simular Estrategia"}
+                        {btLoading ? "Calculando..." : "Simular"}
                       </button>
                     </div>
 
@@ -1135,7 +1442,7 @@ export function TradingDashboard({
                         </div>
                         <div className="p-2 rounded-lg bg-[#0f1626] border border-slate-800">
                           <span className="text-[10px] text-slate-400 block">
-                            RETORNO / MAX DD
+                            ROI / MAX DD
                           </span>
                           <strong
                             className={
@@ -1151,17 +1458,17 @@ export function TradingDashboard({
                       </div>
                     ) : (
                       <p className="text-[11px] text-slate-400">
-                        Evalúa cómo rinde {form.strategy.toUpperCase()} en{" "}
-                        {marketPreview.pair} con tu riesgo actual antes de
-                        operar.
+                        Prueba {form.strategy.toUpperCase()} en{" "}
+                        {marketPreview.pair} antes de entrar en real.
                       </p>
                     )}
                   </div>
 
-                  <div className="p-3.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2">
+                  {/* Webhook API */}
+                  <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800 space-y-1.5">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-200">
-                        Webhook API (TradingView / Señales)
+                        Webhook API (TradingView)
                       </span>
                       <button
                         type="button"
@@ -1171,18 +1478,13 @@ export function TradingDashboard({
                             notify("ok", "Token de Webhook copiado.");
                           }
                         }}
-                        className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 font-semibold"
+                        className="inline-flex items-center gap-1 text-[11px] text-cyan-400 hover:text-cyan-300 font-semibold"
                       >
-                        <Copy className="w-3 h-3" /> Copiar Token
+                        <Copy className="w-3 h-3" /> Token
                       </button>
                     </div>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
-                      Envía alertas <code>POST /api/bot/webhook</code> con tu
-                      token para ejecutar entradas automáticas con tu gestión de
-                      riesgo:
-                    </p>
                     <pre className="p-2 rounded-lg bg-[#0f1626] text-[10px] text-cyan-300 overflow-x-auto font-mono">
-                      {`{"token":"${config.webhookToken?.slice(0, 14)}...","asset":"EURUSD","direction":"CALL"}`}
+                      {`POST /api/bot/webhook {"token":"${config.webhookToken?.slice(0, 10)}...","asset":"EURUSD","direction":"CALL"}`}
                     </pre>
                   </div>
                 </div>

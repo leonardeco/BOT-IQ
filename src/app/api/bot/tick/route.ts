@@ -1,25 +1,43 @@
 import { NextRequest, NextResponse } from "next/server";
-import { headers } from "next/headers";
 import { and, eq } from "drizzle-orm";
 import crypto from "node:crypto";
-import { auth } from "@/lib/auth";
 import { getDb } from "@/db";
 import { botConfig, tradeLog } from "@/db/schema";
 import { evaluateRisk } from "@/lib/risk";
 import { analyzeCandles, generateDemoCandles } from "@/lib/indicators";
 import { getOrCreateBotConfig } from "../state/route";
+import { getAuthenticatedUserWithRole } from "@/lib/admin";
 
 export async function POST(request: NextRequest) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
+  const authUser = await getAuthenticatedUserWithRole();
+  if (!authUser) {
     return NextResponse.json({ error: "No autorizado" }, { status: 401 });
   }
+  const session = { user: authUser };
 
   const body = await request.json().catch(() => ({}));
   const forceSignal = Boolean(body.forceSignal);
 
   const db = getDb();
   let cfg = await getOrCreateBotConfig(session.user.id);
+
+  if (authUser.isSuspended) {
+    if (cfg.isRunning) {
+      await db
+        .update(botConfig)
+        .set({
+          isRunning: false,
+          workerStatus: "offline",
+          workerMessage: "Cuenta suspendida por el Administrador.",
+          updatedAt: new Date(),
+        })
+        .where(eq(botConfig.userId, session.user.id));
+    }
+    return NextResponse.json(
+      { error: "Cuenta suspendida por el administrador." },
+      { status: 403 }
+    );
+  }
 
   // Only run cloud simulation ticks when in CLOUD_DEMO mode (or forced test)
   if (cfg.executionMode !== "CLOUD_DEMO" && !forceSignal) {
@@ -78,10 +96,13 @@ export async function POST(request: NextRequest) {
         lastWinProfit = 0;
       }
 
+      const priceDecimals =
+        trade.entryPrice > 500 ? 2 : trade.entryPrice > 20 ? 3 : 5;
+
       await db
         .update(tradeLog)
         .set({
-          exitPrice: Number(exitPrice.toFixed(5)),
+          exitPrice: Number(exitPrice.toFixed(priceDecimals)),
           status: won ? "WIN" : "LOSS",
           profit,
           closedAt: now,
@@ -207,6 +228,7 @@ export async function POST(request: NextRequest) {
           : chosenSignal;
 
       const lastClose = candles[candles.length - 1].close;
+      const entryDecimals = lastClose > 500 ? 2 : lastClose > 20 ? 3 : 5;
       const newTradeId = crypto.randomUUID();
 
       await db.insert(tradeLog).values({
@@ -221,7 +243,7 @@ export async function POST(request: NextRequest) {
         stakeAmount: risk.stakeAmount,
         balanceBefore: cfg.currentBalance,
         payoutPct: simulatedPayout,
-        entryPrice: Number(lastClose.toFixed(5)),
+        entryPrice: Number(lastClose.toFixed(entryDecimals)),
         expirationMinutes: cfg.expirationMinutes,
         martingaleStep: risk.martingaleStep,
         status: "OPEN",

@@ -11,9 +11,18 @@ export interface Candle {
 
 export interface SignalAnalysis {
   signal: "CALL" | "PUT" | null;
+  setupState: "ENTER_NOW" | "PREPARE" | "SCANNING";
   confidence: number;
   reason: string;
   indicators: IndicatorsSnapshot;
+}
+
+export interface ChartSignalMarker {
+  index: number;
+  timestamp: number;
+  direction: "CALL" | "PUT";
+  price: number;
+  confidence: number;
 }
 
 export function calcSMA(values: number[], period: number): number {
@@ -80,9 +89,10 @@ export function analyzeCandles(
   strategy: string,
   params: StrategyParams
 ): SignalAnalysis {
-  if (candles.length < 25) {
+  if (candles.length < 22) {
     return {
       signal: null,
+      setupState: "SCANNING",
       confidence: 0,
       reason: "Recopilando suficientes velas históricas...",
       indicators: {},
@@ -107,56 +117,100 @@ export function analyzeCandles(
   const prevEmaFast = emaFastArr[emaFastArr.length - 2];
   const prevEmaSlow = emaSlowArr[emaSlowArr.length - 2];
 
+  const decimals = lastCandle.close > 500 ? 2 : lastCandle.close > 20 ? 3 : 5;
   const snapshot: IndicatorsSnapshot = {
-    close: Number(lastCandle.close.toFixed(5)),
+    close: Number(lastCandle.close.toFixed(decimals)),
     rsi: Number(rsi.toFixed(2)),
-    bbUpper: Number(bb.upper.toFixed(5)),
-    bbMiddle: Number(bb.middle.toFixed(5)),
-    bbLower: Number(bb.lower.toFixed(5)),
-    emaFast: Number(emaFast.toFixed(5)),
-    emaSlow: Number(emaSlow.toFixed(5)),
+    bbUpper: Number(bb.upper.toFixed(decimals)),
+    bbMiddle: Number(bb.middle.toFixed(decimals)),
+    bbLower: Number(bb.lower.toFixed(decimals)),
+    emaFast: Number(emaFast.toFixed(decimals)),
+    emaSlow: Number(emaSlow.toFixed(decimals)),
   };
 
-  // 1. Bollinger Bands + RSI Reversal (Principal para Binarias y Digitales)
+  const bandWidth = Math.max(bb.upper - bb.lower, 0.00001);
+  const distToLower = (lastCandle.close - bb.lower) / bandWidth;
+  const distToUpper = (bb.upper - lastCandle.close) / bandWidth;
+
+  // 1. Bollinger Bands + RSI Reversal
   if (strategy === "bollinger_rsi") {
-    if (lastCandle.close <= bb.lower && rsi <= params.rsiOversold) {
-      const reason = `Reversión alcista: Precio (${snapshot.close}) tocó Banda Inferior (${snapshot.bbLower}) con RSI en sobreventa (${snapshot.rsi} <= ${params.rsiOversold})`;
+    if (
+      (lastCandle.close <= bb.lower || lastCandle.low <= bb.lower) &&
+      rsi <= params.rsiOversold + 2
+    ) {
+      const conf = Math.min(
+        96,
+        Math.max(78, Math.round(80 + (params.rsiOversold + 2 - rsi) * 1.4))
+      );
+      const reason = `¡ENTRADA CALL (SUBE)! Vela tocó Banda Inferior (${snapshot.bbLower}) + RSI en sobreventa (${snapshot.rsi})`;
       return {
         signal: "CALL",
-        confidence: Math.min(96, Math.round(75 + (params.rsiOversold - rsi))),
+        setupState: "ENTER_NOW",
+        confidence: conf,
         reason,
         indicators: { ...snapshot, reason },
       };
     }
-    if (lastCandle.close >= bb.upper && rsi >= params.rsiOverbought) {
-      const reason = `Reversión bajista: Precio (${snapshot.close}) tocó Banda Superior (${snapshot.bbUpper}) con RSI en sobrecompra (${snapshot.rsi} >= ${params.rsiOverbought})`;
+    if (
+      (lastCandle.close >= bb.upper || lastCandle.high >= bb.upper) &&
+      rsi >= params.rsiOverbought - 2
+    ) {
+      const conf = Math.min(
+        96,
+        Math.max(78, Math.round(80 + (rsi - (params.rsiOverbought - 2)) * 1.4))
+      );
+      const reason = `¡ENTRADA PUT (BAJA)! Vela tocó Banda Superior (${snapshot.bbUpper}) + RSI en sobrecompra (${snapshot.rsi})`;
       return {
         signal: "PUT",
-        confidence: Math.min(96, Math.round(75 + (rsi - params.rsiOverbought))),
+        setupState: "ENTER_NOW",
+        confidence: conf,
         reason,
         indicators: { ...snapshot, reason },
       };
     }
+
+    // Pre-alert ("PREPARE") when approaching zone closely
+    if (distToLower <= 0.16 && rsi <= params.rsiOversold + 8) {
+      return {
+        signal: null,
+        setupState: "PREPARE",
+        confidence: 66,
+        reason: `Pre-alerta CALL: Precio acercándose a Banda Inferior con RSI=${snapshot.rsi}. ¡Atento al cierre!`,
+        indicators: snapshot,
+      };
+    }
+    if (distToUpper <= 0.16 && rsi >= params.rsiOverbought - 8) {
+      return {
+        signal: null,
+        setupState: "PREPARE",
+        confidence: 66,
+        reason: `Pre-alerta PUT: Precio acercándose a Banda Superior con RSI=${snapshot.rsi}. ¡Atento al cierre!`,
+        indicators: snapshot,
+      };
+    }
+
     return {
       signal: null,
-      confidence: 40,
-      reason: `Esperando extremo BB+RSI (RSI=${snapshot.rsi}, Precio dentro de bandas)`,
+      setupState: "SCANNING",
+      confidence: 42,
+      reason: `Esperando toque de banda + RSI extremo (RSI actual ${snapshot.rsi})`,
       indicators: snapshot,
     };
   }
 
-  // 2. EMA Trend Crossover + RSI Filter (Ideal para Tendencia / Forex / Crypto)
+  // 2. EMA Trend Crossover + RSI Filter
   if (strategy === "ema_rsi") {
     const crossedUp = prevEmaFast <= prevEmaSlow && emaFast > emaSlow;
     const trendUpPullback =
       emaFast > emaSlow &&
       prevCandle.close <= emaFast &&
       lastCandle.close > emaFast;
-    if ((crossedUp || trendUpPullback) && rsi > 48 && rsi < 72) {
-      const reason = `Tendencia alcista EMA(${params.emaFast}/${params.emaSlow}) confirmada con RSI=${snapshot.rsi}`;
+    if ((crossedUp || trendUpPullback) && rsi > 48 && rsi < 74) {
+      const reason = `¡ENTRADA CALL (SUBE)! Impulso alcista EMA(${params.emaFast}/${params.emaSlow}) + RSI=${snapshot.rsi}`;
       return {
         signal: "CALL",
-        confidence: 82,
+        setupState: "ENTER_NOW",
+        confidence: 84,
         reason,
         indicators: { ...snapshot, reason },
       };
@@ -167,11 +221,12 @@ export function analyzeCandles(
       emaFast < emaSlow &&
       prevCandle.close >= emaFast &&
       lastCandle.close < emaFast;
-    if ((crossedDown || trendDownPullback) && rsi < 52 && rsi > 28) {
-      const reason = `Tendencia bajista EMA(${params.emaFast}/${params.emaSlow}) confirmada con RSI=${snapshot.rsi}`;
+    if ((crossedDown || trendDownPullback) && rsi < 52 && rsi > 26) {
+      const reason = `¡ENTRADA PUT (BAJA)! Impulso bajista EMA(${params.emaFast}/${params.emaSlow}) + RSI=${snapshot.rsi}`;
       return {
         signal: "PUT",
-        confidence: 82,
+        setupState: "ENTER_NOW",
+        confidence: 84,
         reason,
         indicators: { ...snapshot, reason },
       };
@@ -179,76 +234,81 @@ export function analyzeCandles(
 
     return {
       signal: null,
-      confidence: 35,
-      reason: `Sin cruce/pullback claro en EMAs (RSI=${snapshot.rsi})`,
+      setupState: "SCANNING",
+      confidence: 40,
+      reason: `Monitoreando cruce/pullback de EMAs (RSI=${snapshot.rsi})`,
       indicators: snapshot,
     };
   }
 
-  // 3. MHI (Mayoría/Minoría de las últimas 3 velas — Clásica de Binarias/OTC)
+  // 3. MHI
   if (strategy === "mhi") {
     const last3 = candles.slice(-3);
     const hasDoji = last3.some(
-      (c) => Math.abs(c.close - c.open) <= (c.high - c.low) * 0.05
+      (c) => Math.abs(c.close - c.open) <= (c.high - c.low) * 0.04
     );
     if (hasDoji) {
       return {
         signal: null,
-        confidence: 20,
-        reason: "Filtro MHI activo: Doji detectado en cuadrante, evitando entrada.",
+        setupState: "SCANNING",
+        confidence: 25,
+        reason: "Filtro Anti-Doji activo en cuadrante MHI: esperando vela limpia.",
         indicators: snapshot,
       };
     }
     const bulls = last3.filter((c) => c.close > c.open).length;
     const bears = 3 - bulls;
-    // MHI entra a favor de la minoría del cuadrante
-    if (bulls > bears && rsi > 45) {
-      const reason = `Patrón MHI: Mayoría alcista (${bulls}/3 verdes) -> Entrada minoría PUT`;
+    if (bulls >= 2 && rsi >= 52) {
+      const reason = `¡ENTRADA PUT (BAJA)! Patrón MHI (${bulls}/3 velas verdes) -> Reversión a minoría`;
       return {
         signal: "PUT",
-        confidence: 78,
+        setupState: "ENTER_NOW",
+        confidence: 81,
         reason,
         indicators: { ...snapshot, reason },
       };
     }
-    if (bears > bulls && rsi < 55) {
-      const reason = `Patrón MHI: Mayoría bajista (${bears}/3 rojas) -> Entrada minoría CALL`;
+    if (bears >= 2 && rsi <= 48) {
+      const reason = `¡ENTRADA CALL (SUBE)! Patrón MHI (${bears}/3 velas rojas) -> Reversión a minoría`;
       return {
         signal: "CALL",
-        confidence: 78,
+        setupState: "ENTER_NOW",
+        confidence: 81,
         reason,
         indicators: { ...snapshot, reason },
       };
     }
   }
 
-  // 4. Confluence (Multi-estrategia: BB + Rechazo de mecha + RSI)
+  // 4. Confluence VIP
   const body = Math.abs(lastCandle.close - lastCandle.open);
   const lowerWick = Math.min(lastCandle.open, lastCandle.close) - lastCandle.low;
   const upperWick = lastCandle.high - Math.max(lastCandle.open, lastCandle.close);
 
   if (
     lastCandle.low <= bb.lower &&
-    rsi <= params.rsiOversold + 4 &&
-    lowerWick >= body * 0.8
+    rsi <= params.rsiOversold + 5 &&
+    lowerWick >= body * 0.65
   ) {
-    const reason = `Confluencia VIP: Mecha de rechazo en Banda Inferior + RSI (${snapshot.rsi})`;
+    const reason = `¡ENTRADA VIP CALL! Mecha de rechazo en Banda Inferior + RSI=${snapshot.rsi}`;
     return {
       signal: "CALL",
-      confidence: 90,
+      setupState: "ENTER_NOW",
+      confidence: 91,
       reason,
       indicators: { ...snapshot, reason },
     };
   }
   if (
     lastCandle.high >= bb.upper &&
-    rsi >= params.rsiOverbought - 4 &&
-    upperWick >= body * 0.8
+    rsi >= params.rsiOverbought - 5 &&
+    upperWick >= body * 0.65
   ) {
-    const reason = `Confluencia VIP: Mecha de rechazo en Banda Superior + RSI (${snapshot.rsi})`;
+    const reason = `¡ENTRADA VIP PUT! Mecha de rechazo en Banda Superior + RSI=${snapshot.rsi}`;
     return {
       signal: "PUT",
-      confidence: 90,
+      setupState: "ENTER_NOW",
+      confidence: 91,
       reason,
       indicators: { ...snapshot, reason },
     };
@@ -256,10 +316,44 @@ export function analyzeCandles(
 
   return {
     signal: null,
-    confidence: 30,
-    reason: `Analizando mercado en vivo (RSI=${snapshot.rsi})`,
+    setupState: "SCANNING",
+    confidence: 38,
+    reason: `Analizando confluencia de mercado en vivo (RSI=${snapshot.rsi})`,
     indicators: snapshot,
   };
+}
+
+/**
+ * Finds historical & live signal points across a candle array to plot entry arrows on the chart
+ */
+export function scanChartSignalMarkers(
+  candles: Candle[],
+  strategy: string,
+  params: StrategyParams,
+  visibleCount = 34
+): ChartSignalMarker[] {
+  if (candles.length < 25) return [];
+  const startOffset = Math.max(22, candles.length - visibleCount);
+  const markers: ChartSignalMarker[] = [];
+
+  for (let i = startOffset; i < candles.length; i++) {
+    const sub = candles.slice(0, i + 1);
+    const res = analyzeCandles(sub, strategy, params);
+    if (res.signal) {
+      markers.push({
+        index: i - (candles.length - visibleCount),
+        timestamp: candles[i].timestamp,
+        direction: res.signal,
+        price: candles[i].close,
+        confidence: res.confidence,
+      });
+      // Avoid cluttering adjacent bars if same signal repeats back-to-back
+      if (i < candles.length - 2) {
+        i += 1;
+      }
+    }
+  }
+  return markers;
 }
 
 const BASE_PRICES: Record<string, number> = {
@@ -270,13 +364,21 @@ const BASE_PRICES: Record<string, number> = {
   USDJPY: 151.42,
   "USDJPY-OTC": 151.55,
   EURJPY: 164.18,
+  "EURJPY-OTC": 164.24,
   BTCUSD: 94250.0,
   ETHUSD: 3420.0,
   XAUUSD: 2655.4,
+  "XAUUSD-OTC": 2656.1,
 };
 
+function seededNoise(seed: number): number {
+  const x = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
 /**
- * Generates realistic OHLCV series for Cloud Demo visualization & strategy simulation
+ * Generates deterministic time-synced candles per asset so signals remain coherent across 5s polls
+ * while producing realistic oscillations, trends, and Bollinger Band touches across pairs.
  */
 export function generateDemoCandles(
   asset: string,
@@ -286,7 +388,12 @@ export function generateDemoCandles(
 ): Candle[] {
   const cleanAsset = asset.replace("-OTC", "");
   const base = BASE_PRICES[asset] ?? BASE_PRICES[cleanAsset] ?? 1.1;
-  const vol = base > 1000 ? base * 0.0022 : base > 50 ? base * 0.0012 : base * 0.0008;
+  const vol =
+    base > 1000 ? base * 0.0024 : base > 50 ? base * 0.0014 : base * 0.0009;
+
+  const assetSeed = asset
+    .split("")
+    .reduce((acc, ch, idx) => acc + ch.charCodeAt(0) * (idx + 3), 0);
 
   const nowSec =
     Math.floor(Date.now() / 1000 / timeframeSeconds) * timeframeSeconds;
@@ -295,21 +402,25 @@ export function generateDemoCandles(
 
   for (let i = count - 1; i >= 0; i--) {
     const ts = nowSec - i * timeframeSeconds;
-    // Deterministic + time-varying wave + random micro-structure
-    const wave = Math.sin(ts / (timeframeSeconds * 6)) * vol * 0.9;
-    const noise = (Math.random() - 0.5) * vol * 1.4;
-    let delta = wave * 0.35 + noise;
+    const barSlot = Math.floor(ts / timeframeSeconds) + assetSeed;
 
-    // On the last 4 candles during demo tick, occasionally create realistic band touches
-    if (forceSignalBias && i <= 3) {
-      const dir = ts % (timeframeSeconds * 2) === 0 ? -1 : 1;
-      delta = dir * vol * 1.55;
+    // Multi-frequency market cycle creates realistic impulses & band breakouts
+    const cycleSlow = Math.sin(barSlot / 4.2) * vol * 0.95;
+    const cycleFast = Math.cos(barSlot / 1.9) * vol * 0.85;
+    const micro = (seededNoise(barSlot) - 0.5) * vol * 1.35;
+    let delta = cycleSlow * 0.45 + cycleFast * 0.55 + micro;
+
+    if (forceSignalBias && i <= 2) {
+      const dir = barSlot % 2 === 0 ? -1 : 1;
+      delta = dir * vol * 1.75;
     }
 
     const open = price;
     const close = Math.max(base * 0.5, open + delta);
-    const high = Math.max(open, close) + Math.random() * vol * 0.7;
-    const low = Math.min(open, close) - Math.random() * vol * 0.7;
+    const wickUp = seededNoise(barSlot + 17) * vol * 0.85;
+    const wickDown = seededNoise(barSlot + 31) * vol * 0.85;
+    const high = Math.max(open, close) + wickUp;
+    const low = Math.min(open, close) - wickDown;
     price = close;
 
     candles.push({
@@ -318,7 +429,7 @@ export function generateDemoCandles(
       high,
       low,
       close,
-      volume: Math.round(120 + Math.random() * 480),
+      volume: Math.round(120 + seededNoise(barSlot + 99) * 480),
     });
   }
 

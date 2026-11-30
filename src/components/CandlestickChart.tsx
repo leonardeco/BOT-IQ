@@ -1,11 +1,12 @@
 "use client";
 
-import type { Candle } from "@/lib/indicators";
+import type { Candle, ChartSignalMarker } from "@/lib/indicators";
 import { calcBollingerBands, calcEMA } from "@/lib/indicators";
 
 interface CandlestickChartProps {
   candles: Candle[];
   pair: string;
+  markers?: ChartSignalMarker[];
   bbPeriod?: number;
   bbStd?: number;
   emaFastPeriod?: number;
@@ -15,6 +16,7 @@ interface CandlestickChartProps {
 export function CandlestickChart({
   candles,
   pair,
+  markers = [],
   bbPeriod = 20,
   bbStd = 2.0,
   emaFastPeriod = 9,
@@ -50,18 +52,18 @@ export function CandlestickChart({
     maxPrice = Math.max(maxPrice, c.high, bbSeries[idx].upper);
   });
 
-  const pad = (maxPrice - minPrice) * 0.08 || 0.0005;
+  const pad = (maxPrice - minPrice) * 0.13 || 0.0005;
   const lowBound = minPrice - pad;
   const highBound = maxPrice + pad;
   const range = highBound - lowBound || 1;
 
   const width = 760;
-  const height = 260;
+  const height = 270;
   const rightAxisWidth = 72;
   const plotWidth = width - rightAxisWidth;
 
   const toY = (price: number) =>
-    height - 14 - ((price - lowBound) / range) * (height - 28);
+    height - 16 - ((price - lowBound) / range) * (height - 32);
   const stepX = plotWidth / visible.length;
   const toX = (i: number) => stepX * i + stepX / 2;
 
@@ -109,6 +111,10 @@ export function CandlestickChart({
     (pct) => lowBound + range * pct
   );
 
+  const validMarkers = markers.filter(
+    (m) => m.index >= 0 && m.index < visible.length
+  );
+
   return (
     <div className="w-full">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-2 text-[11px] sm:text-xs text-slate-400">
@@ -119,11 +125,11 @@ export function CandlestickChart({
           <span className="inline-flex items-center gap-1">
             <span className="w-2 h-0.5 bg-cyan-400 inline-block" /> BB({bbPeriod})
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2 h-0.5 bg-amber-400 inline-block" /> EMA {emaFastPeriod}
+          <span className="inline-flex items-center gap-1 text-emerald-400 font-semibold">
+            ▲ CALL
           </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2 h-0.5 bg-purple-400 inline-block" /> EMA {emaSlowPeriod}
+          <span className="inline-flex items-center gap-1 text-red-400 font-semibold">
+            ▼ PUT
           </span>
         </div>
         <span className="font-mono text-emerald-400 font-semibold text-xs">
@@ -134,7 +140,7 @@ export function CandlestickChart({
       <svg
         viewBox={`0 0 ${width} ${height}`}
         preserveAspectRatio="none"
-        className="w-full h-[205px] sm:h-[260px] rounded-xl bg-[#070b14] border border-slate-800/80 select-none"
+        className="w-full h-[215px] sm:h-[265px] rounded-xl bg-[#070b14] border border-slate-800/80 select-none"
       >
         {/* Horizontal Grid */}
         {gridLevels.map((lvl, idx) => {
@@ -233,6 +239,65 @@ export function CandlestickChart({
                 rx={1}
                 fill={color}
               />
+            </g>
+          );
+        })}
+
+        {/* Entry Signal Arrows & Labels on Chart */}
+        {validMarkers.map((m, idx) => {
+          const c = visible[m.index];
+          if (!c) return null;
+          const x = toX(m.index);
+          const isCall = m.direction === "CALL";
+          const isLatestBar = m.index === visible.length - 1;
+          const anchorY = isCall ? toY(c.low) + 14 : toY(c.high) - 14;
+          const badgeColor = isCall ? "#10b981" : "#ef4444";
+
+          return (
+            <g key={`sig-${m.timestamp}-${idx}`}>
+              {/* Vertical guide highlight on latest live signal */}
+              {isLatestBar && (
+                <line
+                  x1={x}
+                  y1={10}
+                  x2={x}
+                  y2={height - 10}
+                  stroke={badgeColor}
+                  strokeDasharray="3 3"
+                  strokeOpacity="0.6"
+                />
+              )}
+
+              {/* Arrow Triangle */}
+              <polygon
+                points={
+                  isCall
+                    ? `${x},${anchorY - 9} ${x - 6},${anchorY + 2} ${x + 6},${anchorY + 2}`
+                    : `${x},${anchorY + 9} ${x - 6},${anchorY - 2} ${x + 6},${anchorY - 2}`
+                }
+                fill={badgeColor}
+              />
+
+              {/* Pill Tag */}
+              <rect
+                x={Math.max(4, Math.min(plotWidth - 46, x - 22))}
+                y={isCall ? anchorY + 4 : anchorY - 19}
+                width={44}
+                height={15}
+                rx={4}
+                fill={badgeColor}
+              />
+              <text
+                x={Math.max(26, Math.min(plotWidth - 24, x))}
+                y={isCall ? anchorY + 14.5 : anchorY - 8.5}
+                textAnchor="middle"
+                fill={isCall ? "#022c22" : "#ffffff"}
+                fontSize="9"
+                fontWeight="bold"
+                fontFamily="sans-serif"
+              >
+                {isCall ? "CALL" : "PUT"}
+              </text>
             </g>
           );
         })}
