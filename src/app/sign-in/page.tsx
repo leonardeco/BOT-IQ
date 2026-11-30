@@ -1,0 +1,133 @@
+"use client";
+
+import { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Activity, Lock, Mail, Loader2, AlertCircle } from "lucide-react";
+import { authClient } from "@/lib/auth-client";
+
+export default function SignInPage() {
+  const router = useRouter();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+
+    try {
+      const { error: signInError } = await authClient.signIn.email({
+        email: email.trim(),
+        password,
+      });
+
+      if (signInError) {
+        setError(
+          signInError.message ||
+            "Correo o contraseña incorrectos. Verifica tus datos."
+        );
+        setLoading(false);
+        return;
+      }
+
+      router.push("/dashboard");
+      router.refresh();
+    } catch {
+      setError("Error de red al iniciar sesión. Intenta nuevamente.");
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-[#070b14] px-4">
+      <div className="w-full max-w-md bg-[#0f1626] border border-slate-800 rounded-2xl p-8 shadow-2xl">
+        <div className="flex flex-col items-center text-center mb-8">
+          <Link href="/" className="flex items-center gap-2.5 mb-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center">
+              <Activity className="w-5 h-5 text-emerald-400" />
+            </div>
+            <span className="font-bold text-xl">
+              BOT-IQ <span className="text-emerald-400">Pro</span>
+            </span>
+          </Link>
+          <h1 className="text-2xl font-bold">Iniciar Sesión</h1>
+          <p className="text-sm text-slate-400 mt-1">
+            Ingresa tu correo y clave para acceder a tu panel de trading
+          </p>
+        </div>
+
+        {error && (
+          <div className="mb-5 p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 flex items-start gap-2.5 text-sm text-red-300">
+            <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-red-400" />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+              Correo Electrónico
+            </label>
+            <div className="relative">
+              <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="tu@correo.com"
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wider text-slate-400 mb-1.5">
+              Clave de Acceso
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition mt-2"
+          >
+            {loading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Verificando acceso...
+              </>
+            ) : (
+              "Ingresar al Panel"
+            )}
+          </button>
+        </form>
+
+        <p className="text-center text-sm text-slate-400 mt-6">
+          ¿Aún no tienes cuenta?{" "}
+          <Link
+            href="/sign-up"
+            className="text-emerald-400 hover:text-emerald-300 font-semibold"
+          >
+            Crear cuenta con clave
+          </Link>
+        </p>
+      </div>
+    </div>
+  );
+}

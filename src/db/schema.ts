@@ -1,0 +1,186 @@
+import {
+  pgTable,
+  text,
+  timestamp,
+  boolean,
+  integer,
+  doublePrecision,
+  jsonb,
+} from "drizzle-orm/pg-core";
+
+export interface StrategyParams {
+  bbPeriod: number;
+  bbStd: number;
+  rsiPeriod: number;
+  rsiOversold: number;
+  rsiOverbought: number;
+  emaFast: number;
+  emaSlow: number;
+}
+
+export interface IndicatorsSnapshot {
+  close?: number;
+  rsi?: number;
+  bbUpper?: number;
+  bbMiddle?: number;
+  bbLower?: number;
+  emaFast?: number;
+  emaSlow?: number;
+  reason?: string;
+}
+
+// ==========================================
+// Better Auth Core Tables
+// ==========================================
+
+export const user = pgTable("user", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  email: text("email").notNull().unique(),
+  emailVerified: boolean("email_verified").notNull().default(false),
+  image: text("image"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const session = pgTable("session", {
+  id: text("id").primaryKey(),
+  expiresAt: timestamp("expires_at").notNull(),
+  token: text("token").notNull().unique(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+});
+
+export const account = pgTable("account", {
+  id: text("id").primaryKey(),
+  accountId: text("account_id").notNull(),
+  providerId: text("provider_id").notNull(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  accessToken: text("access_token"),
+  refreshToken: text("refresh_token"),
+  idToken: text("id_token"),
+  accessTokenExpiresAt: timestamp("access_token_expires_at"),
+  refreshTokenExpiresAt: timestamp("refresh_token_expires_at"),
+  scope: text("scope"),
+  password: text("password"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const verification = pgTable("verification", {
+  id: text("id").primaryKey(),
+  identifier: text("identifier").notNull(),
+  value: text("value").notNull(),
+  expiresAt: timestamp("expires_at").notNull(),
+  createdAt: timestamp("created_at").defaultNow(),
+  updatedAt: timestamp("updated_at").defaultNow(),
+});
+
+// ==========================================
+// IQ Option Trading Bot Tables
+// ==========================================
+
+export const botConfig = pgTable("bot_config", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .unique()
+    .references(() => user.id, { onDelete: "cascade" }),
+
+  // IQ Option Credentials (password encrypted with AES-256-GCM)
+  iqEmail: text("iq_email"),
+  iqPasswordEncrypted: text("iq_password_encrypted"),
+  accountType: text("account_type").notNull().default("PRACTICE"), // PRACTICE | REAL
+  executionMode: text("execution_mode").notNull().default("CLOUD_DEMO"), // CLOUD_DEMO | IQ_WORKER
+  isRunning: boolean("is_running").notNull().default(false),
+
+  // Markets & Assets (Binarias, Digitales, Forex, Crypto + auto OTC)
+  marketTypes: jsonb("market_types")
+    .$type<string[]>()
+    .notNull()
+    .default(["binary", "digital", "crypto"]),
+  activePairs: jsonb("active_pairs")
+    .$type<string[]>()
+    .notNull()
+    .default(["EURUSD", "GBPUSD", "USDJPY", "EURJPY", "BTCUSD"]),
+  preferOtc: boolean("prefer_otc").notNull().default(true),
+  timeframeSeconds: integer("timeframe_seconds").notNull().default(60),
+  expirationMinutes: integer("expiration_minutes").notNull().default(1),
+  minPayout: integer("min_payout").notNull().default(80),
+
+  // Strategy Configuration
+  strategy: text("strategy").notNull().default("bollinger_rsi"), // bollinger_rsi | ema_rsi | mhi | confluence
+  strategyParams: jsonb("strategy_params")
+    .$type<StrategyParams>()
+    .notNull()
+    .default({
+      bbPeriod: 20,
+      bbStd: 2.0,
+      rsiPeriod: 14,
+      rsiOversold: 30,
+      rsiOverbought: 70,
+      emaFast: 9,
+      emaSlow: 21,
+    }),
+
+  // Dynamic Risk Management (Acorde al monto / balance)
+  sizingMode: text("sizing_mode").notNull().default("percent_balance"), // percent_balance | fixed | soros | martingale
+  riskPercent: doublePrecision("risk_percent").notNull().default(1.5), // % of current balance
+  fixedAmount: doublePrecision("fixed_amount").notNull().default(2.0),
+  maxMartingaleSteps: integer("max_martingale_steps").notNull().default(1),
+  martingaleMultiplier: doublePrecision("martingale_multiplier")
+    .notNull()
+    .default(2.2),
+  sorosLevels: integer("soros_levels").notNull().default(2),
+  dailyStopWinPct: doublePrecision("daily_stop_win_pct").notNull().default(8.0),
+  dailyStopLossPct: doublePrecision("daily_stop_loss_pct")
+    .notNull()
+    .default(5.0),
+
+  // Live Balance & Worker Telemetry
+  currentBalance: doublePrecision("current_balance").notNull().default(10000.0),
+  startingDayBalance: doublePrecision("starting_day_balance")
+    .notNull()
+    .default(10000.0),
+  consecutiveLosses: integer("consecutive_losses").notNull().default(0),
+  consecutiveWins: integer("consecutive_wins").notNull().default(0),
+  lastWinProfit: doublePrecision("last_win_profit").notNull().default(0),
+  workerStatus: text("worker_status").notNull().default("offline"), // offline | connecting | connected | paused_risk | error
+  workerMessage: text("worker_message").default(
+    "Listo en modo Demo (10,000 USD virtuales)"
+  ),
+  lastHeartbeatAt: timestamp("last_heartbeat_at"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const tradeLog = pgTable("trade_log", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  externalOrderId: text("external_order_id"),
+  accountType: text("account_type").notNull().default("PRACTICE"), // PRACTICE | REAL | CLOUD_DEMO
+  marketType: text("market_type").notNull().default("binary"), // binary | digital | forex | crypto
+  asset: text("asset").notNull(),
+  direction: text("direction").notNull(), // CALL | PUT | BUY | SELL
+  strategy: text("strategy").notNull(),
+  stakeAmount: doublePrecision("stake_amount").notNull(),
+  balanceBefore: doublePrecision("balance_before").notNull(),
+  payoutPct: doublePrecision("payout_pct").notNull().default(85),
+  entryPrice: doublePrecision("entry_price").notNull(),
+  exitPrice: doublePrecision("exit_price"),
+  expirationMinutes: integer("expiration_minutes").notNull().default(1),
+  martingaleStep: integer("martingale_step").notNull().default(0),
+  status: text("status").notNull().default("OPEN"), // OPEN | WIN | LOSS | EQUAL
+  profit: doublePrecision("profit").notNull().default(0),
+  indicatorsSnapshot: jsonb("indicators_snapshot").$type<IndicatorsSnapshot>(),
+  openedAt: timestamp("opened_at").notNull().defaultNow(),
+  closedAt: timestamp("closed_at"),
+});
