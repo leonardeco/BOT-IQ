@@ -22,6 +22,9 @@ import {
   Wallet,
   Award,
   Gauge,
+  FlaskConical,
+  Copy,
+  Radio,
 } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { CandlestickChart } from "./CandlestickChart";
@@ -31,14 +34,21 @@ import type { RiskDecision } from "@/lib/risk";
 
 interface BotConfigDTO {
   id: string;
+  iqAuthMethod: string;
   iqEmail: string | null;
   hasIqPassword: boolean;
+  hasIqSsid: boolean;
+  iqTwoFactorCode: string | null;
   accountType: string;
   executionMode: string;
   isRunning: boolean;
   marketTypes: string[];
   activePairs: string[];
   preferOtc: boolean;
+  useTradersMood: boolean;
+  minMoodPct: number;
+  candleSyncMode: boolean;
+  webhookToken: string | null;
   timeframeSeconds: number;
   expirationMinutes: number;
   minPayout: number;
@@ -59,6 +69,15 @@ interface BotConfigDTO {
   workerStatus: string;
   workerMessage: string | null;
   lastHeartbeatAt: string | null;
+}
+
+interface RadarItem {
+  basePair: string;
+  pair: string;
+  payoutPct: number;
+  rsi: number;
+  moodCallPct: number;
+  signal: "CALL" | "PUT" | null;
 }
 
 interface TradeDTO {
@@ -83,6 +102,22 @@ interface TradeDTO {
   openedAt: string;
 }
 
+interface BacktestResult {
+  pair: string;
+  strategy: string;
+  candlesEvaluated: number;
+  initialCapital: number;
+  finalBalance: number;
+  netProfit: number;
+  roiPct: number;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  maxDrawdownPct: number;
+  equityCurve: { step: number; balance: number }[];
+}
+
 interface DashboardStateResponse {
   config: BotConfigDTO;
   stats: {
@@ -98,6 +133,8 @@ interface DashboardStateResponse {
     pair: string;
     candles: Candle[];
     analysis: SignalAnalysis;
+    tradersMoodCallPct: number;
+    radar: RadarItem[];
   };
   trades: TradeDTO[];
 }
@@ -127,19 +164,21 @@ export function TradingDashboard({
   const router = useRouter();
   const [data, setData] = useState<DashboardStateResponse | null>(null);
   const [selectedPair, setSelectedPair] = useState("EURUSD");
-  const [activeTab, setActiveTab] = useState<"strategy" | "risk" | "broker">(
-    "strategy"
-  );
+  const [activeTab, setActiveTab] = useState<
+    "strategy" | "risk" | "lab" | "broker"
+  >("strategy");
   const [saving, setSaving] = useState(false);
   const [ticking, setTicking] = useState(false);
+  const [btLoading, setBtLoading] = useState(false);
+  const [btResult, setBtResult] = useState<BacktestResult | null>(null);
   const [toast, setToast] = useState<{
     type: "ok" | "err";
     text: string;
   } | null>(null);
 
-  // Editable form state synced with config
   const [form, setForm] = useState<BotConfigDTO | null>(null);
   const [iqPasswordInput, setIqPasswordInput] = useState("");
+  const [iqSsidInput, setIqSsidInput] = useState("");
   const [customDemoAmount, setCustomDemoAmount] = useState("10000");
 
   const notify = (type: "ok" | "err", text: string) => {
@@ -162,7 +201,7 @@ export function TradingDashboard({
         setData(json);
         setForm((prev) => (syncForm || !prev ? json.config : prev));
       } catch {
-        // Ignore transient network hiccups during background poll
+        // Ignore transient poll errors
       }
     },
     [selectedPair, router]
@@ -172,7 +211,6 @@ export function TradingDashboard({
     fetchState(true);
   }, [fetchState]);
 
-  // Poll live state + trigger Cloud Demo engine ticks while running in CLOUD_DEMO
   useEffect(() => {
     const interval = setInterval(async () => {
       if (
@@ -231,6 +269,9 @@ export function TradingDashboard({
       if (iqPasswordInput.trim().length > 0) {
         payload.iqPassword = iqPasswordInput.trim();
       }
+      if (iqSsidInput.trim().length > 0) {
+        payload.iqSsid = iqSsidInput.trim();
+      }
 
       const res = await fetch("/api/bot/config", {
         method: "POST",
@@ -238,9 +279,11 @@ export function TradingDashboard({
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        notify("err", "Error al guardar la configuración.");
+        const errJson = await res.json().catch(() => ({}));
+        notify("err", errJson.error || "Error al guardar la configuración.");
       } else {
         setIqPasswordInput("");
+        setIqSsidInput("");
         notify("ok", "Configuración guardada y sincronizada en tiempo real.");
         await fetchState(true);
       }
@@ -263,12 +306,39 @@ export function TradingDashboard({
       } else if (json.openedTrade) {
         notify(
           "ok",
-          `Operación Demo ${json.openedTrade.direction} ejecutada en ${json.openedTrade.asset} (${json.openedTrade.stakeAmount} USD).`
+          `Operación Demo ${json.openedTrade.direction} en ${json.openedTrade.asset} (${json.openedTrade.stakeAmount} USD).`
         );
       }
       await fetchState(false);
     } finally {
       setTicking(false);
+    }
+  }
+
+  async function handleRunBacktest() {
+    if (!data || !form) return;
+    setBtLoading(true);
+    try {
+      const res = await fetch("/api/bot/backtest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          pair: data.marketPreview.pair,
+          strategy: form.strategy,
+          initialCapital: data.config.currentBalance,
+          candles: 180,
+        }),
+      });
+      if (res.ok) {
+        const json: BacktestResult = await res.json();
+        setBtResult(json);
+        notify(
+          "ok",
+          `Backtest completado: ${json.totalTrades} trades (${json.winRate}% Win Rate).`
+        );
+      }
+    } finally {
+      setBtLoading(false);
     }
   }
 
@@ -285,7 +355,10 @@ export function TradingDashboard({
         }),
       });
       setCustomDemoAmount(String(amount));
-      notify("ok", `Saldo Demo ajustado a ${amount.toLocaleString("en-US")} USD.`);
+      notify(
+        "ok",
+        `Saldo Demo ajustado a ${amount.toLocaleString("en-US")} USD.`
+      );
       await fetchState(true);
     } finally {
       setSaving(false);
@@ -300,9 +373,9 @@ export function TradingDashboard({
 
   if (!data || !form) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#070b14] text-slate-300 gap-3">
-        <RefreshCw className="w-5 h-5 animate-spin text-emerald-400" />
-        <span>Cargando estación de trading BOT-IQ...</span>
+      <div className="min-h-[100dvh] flex items-center justify-center bg-[#070b14] text-slate-300 gap-3 px-4 text-center">
+        <RefreshCw className="w-5 h-5 animate-spin text-emerald-400 shrink-0" />
+        <span className="text-sm">Cargando estación de trading BOT-IQ...</span>
       </div>
     );
   }
@@ -311,49 +384,52 @@ export function TradingDashboard({
   const dailyPnlUsd =
     Math.round((config.currentBalance - config.startingDayBalance) * 100) / 100;
   const dailyPnlPct = stats.riskPreview.dailyPnlPct;
+  const callMood = marketPreview.tradersMoodCallPct ?? 54;
+  const putMood = 100 - callMood;
 
   return (
-    <div className="min-h-screen bg-[#070b14] text-slate-100 pb-14">
+    <div className="min-h-[100dvh] bg-[#070b14] text-slate-100 pb-28 sm:pb-14">
       {/* Top Navigation */}
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#070b14]/90 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center">
-              <Activity className="w-5 h-5 text-emerald-400" />
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center shrink-0">
+              <Activity className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-400" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold tracking-tight">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <span className="font-bold text-sm sm:text-base tracking-tight whitespace-nowrap">
                   BOT-IQ <span className="text-emerald-400">Pro</span>
                 </span>
                 <span
-                  className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${
+                  className={`text-[10px] sm:text-[11px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap ${
                     config.accountType === "PRACTICE"
                       ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
                       : "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
                   }`}
                 >
-                  {config.accountType === "PRACTICE" ? "CUENTA DEMO" : "CUENTA REAL"}
+                  {config.accountType === "PRACTICE" ? "DEMO" : "REAL"}
                 </span>
                 <span className="hidden md:inline-flex text-[11px] px-2 py-0.5 rounded-full bg-slate-800 border border-slate-700 text-slate-300">
                   {config.executionMode === "CLOUD_DEMO"
                     ? "Simulador Nube"
-                    : "Motor IQ Option"}
+                    : "Motor IQ Option v2"}
                 </span>
               </div>
-              <p className="text-xs text-slate-400 hidden sm:block">
-                Sesión: {user.name} ({user.email})
+              <p className="text-[11px] text-slate-400 truncate">
+                {user.name} · {user.email}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 shrink-0">
             {user.isAdmin && (
               <Link
                 href="/admin"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-bold text-amber-300 transition"
+                title="Panel de Administrador"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-bold text-amber-300 transition"
               >
-                <Shield className="w-3.5 h-3.5" />
+                <Shield className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                 <span className="hidden sm:inline">Panel Admin</span>
               </Link>
             )}
@@ -362,18 +438,17 @@ export function TradingDashboard({
               <button
                 onClick={handleForceDemoTrade}
                 disabled={ticking}
-                title="Ejecuta un ciclo inmediato de prueba en Demo"
                 className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-cyan-300 transition"
               >
                 <Zap className="w-3.5 h-3.5" />
-                {ticking ? "Simulando..." : "Probar Entrada Demo"}
+                {ticking ? "Simulando..." : "Probar Demo"}
               </button>
             )}
 
             <button
               onClick={handleToggleBot}
               disabled={saving}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-xs sm:text-sm transition shadow-lg ${
+              className={`hidden sm:inline-flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-sm transition shadow-lg ${
                 config.isRunning
                   ? "bg-red-500 hover:bg-red-400 text-white shadow-red-500/20"
                   : "bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-emerald-500/20"
@@ -403,32 +478,32 @@ export function TradingDashboard({
         </div>
       </header>
 
-      {/* Notification Banner */}
+      {/* Toast Notification */}
       {toast && (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 mt-4">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 mt-3">
           <div
-            className={`p-3.5 rounded-xl border flex items-center gap-2.5 text-sm ${
+            className={`p-3 rounded-xl border flex items-start sm:items-center gap-2.5 text-xs sm:text-sm ${
               toast.type === "ok"
                 ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
                 : "bg-red-500/10 border-red-500/30 text-red-300"
             }`}
           >
             {toast.type === "ok" ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
             ) : (
-              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 sm:mt-0" />
             )}
             <span>{toast.text}</span>
           </div>
         </div>
       )}
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 mt-6 space-y-6">
+      <main className="max-w-7xl mx-auto px-3.5 sm:px-6 mt-4 sm:mt-6 space-y-4 sm:space-y-6">
         {/* Live Engine Status Bar */}
-        <div className="p-3.5 rounded-2xl bg-[#0f1626] border border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 text-sm">
+        <div className="p-3 sm:p-3.5 rounded-2xl bg-[#0f1626] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start sm:items-center gap-2 text-xs sm:text-sm">
             <span
-              className={`w-2.5 h-2.5 rounded-full ${
+              className={`w-2.5 h-2.5 rounded-full shrink-0 mt-1 sm:mt-0 ${
                 config.isRunning
                   ? "bg-emerald-400 animate-ping"
                   : config.workerStatus === "paused_risk"
@@ -436,139 +511,192 @@ export function TradingDashboard({
                     : "bg-slate-500"
               }`}
             />
-            <span className="font-semibold text-slate-200">Estado:</span>
-            <span className="text-slate-300">
+            <span className="text-slate-300 leading-snug">
+              <strong className="text-slate-100">Estado:</strong>{" "}
               {config.workerMessage || "En espera"}
             </span>
           </div>
-          <div className="text-xs text-slate-400 font-mono">
-            RSI({config.strategyParams.rsiPeriod}):{" "}
-            <strong className="text-cyan-300">
-              {marketPreview.analysis.indicators.rsi ?? "--"}
-            </strong>{" "}
-            | Señal:{" "}
-            <strong
-              className={
-                marketPreview.analysis.signal === "CALL"
-                  ? "text-emerald-400"
-                  : marketPreview.analysis.signal === "PUT"
-                    ? "text-red-400"
-                    : "text-slate-400"
-              }
-            >
-              {marketPreview.analysis.signal ?? "NEUTRAL"}
-            </strong>
+          <div className="text-[11px] sm:text-xs text-slate-400 font-mono flex items-center gap-3 pl-4 sm:pl-0">
+            <span>
+              RSI({config.strategyParams.rsiPeriod}):{" "}
+              <strong className="text-cyan-300">
+                {marketPreview.analysis.indicators.rsi ?? "--"}
+              </strong>
+            </span>
+            <span>
+              Señal:{" "}
+              <strong
+                className={
+                  marketPreview.analysis.signal === "CALL"
+                    ? "text-emerald-400"
+                    : marketPreview.analysis.signal === "PUT"
+                      ? "text-red-400"
+                      : "text-slate-400"
+                }
+              >
+                {marketPreview.analysis.signal ?? "NEUTRAL"}
+              </strong>
+            </span>
           </div>
         </div>
 
-        {/* KPI Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>BALANCE ACTUAL ({config.accountType})</span>
-              <Wallet className="w-4 h-4 text-emerald-400" />
+        {/* 2x2 Mobile / 4-col Desktop KPI Cards */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
+              <span className="truncate">BALANCE ({config.accountType})</span>
+              <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
             </div>
-            <div className="text-2xl font-extrabold font-mono tracking-tight">
+            <div className="text-base sm:text-2xl font-extrabold font-mono tracking-tight truncate">
               {config.currentBalance.toLocaleString("en-US", {
                 minimumFractionDigits: 2,
                 maximumFractionDigits: 2,
               })}{" "}
-              <span className="text-sm font-semibold text-slate-400">USD</span>
+              <span className="text-[10px] sm:text-sm font-semibold text-slate-400">
+                USD
+              </span>
             </div>
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <div className="mt-2.5 flex flex-wrap items-center gap-1">
               {[100, 500, 1000, 10000].map((amt) => (
                 <button
                   key={amt}
                   onClick={() => handleResetDemo(amt, false)}
-                  className="px-2 py-0.5 rounded bg-slate-800/90 hover:bg-slate-700 text-[11px] text-slate-300 transition"
-                  title="Cambiar capital Demo para probar gestión de riesgo acorde al monto"
+                  className="px-1.5 sm:px-2 py-0.5 rounded bg-slate-800/90 hover:bg-slate-700 text-[10px] sm:text-[11px] text-slate-300 transition"
                 >
-                  Demo {amt}
+                  {amt >= 1000 ? `${amt / 1000}k` : amt}
                 </button>
               ))}
             </div>
           </div>
 
-          <div className="p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>RESULTADO DEL DÍA</span>
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
+              <span className="truncate">PNL DEL DÍA</span>
               {dailyPnlUsd >= 0 ? (
-                <TrendingUp className="w-4 h-4 text-emerald-400" />
+                <TrendingUp className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
               ) : (
-                <TrendingDown className="w-4 h-4 text-red-400" />
+                <TrendingDown className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-red-400 shrink-0" />
               )}
             </div>
             <div
-              className={`text-2xl font-extrabold font-mono ${
+              className={`text-base sm:text-2xl font-extrabold font-mono truncate ${
                 dailyPnlUsd >= 0 ? "text-emerald-400" : "text-red-400"
               }`}
             >
               {dailyPnlUsd >= 0 ? "+" : ""}
-              {dailyPnlUsd.toFixed(2)} USD{" "}
-              <span className="text-sm">
+              {dailyPnlUsd.toFixed(2)}
+              <span className="text-[10px] sm:text-sm ml-1">
                 ({dailyPnlPct >= 0 ? "+" : ""}
-                {dailyPnlPct.toFixed(2)}%)
+                {dailyPnlPct.toFixed(1)}%)
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-3">
-              Meta: <span className="text-emerald-400">+{config.dailyStopWinPct}%</span>{" "}
-              | Stop Loss:{" "}
-              <span className="text-red-400">-{config.dailyStopLossPct}%</span>
+            <p className="text-[10px] sm:text-xs text-slate-400 mt-2.5 truncate">
+              TP: <span className="text-emerald-400">+{config.dailyStopWinPct}%</span>{" "}
+              · SL: <span className="text-red-400">-{config.dailyStopLossPct}%</span>
             </p>
           </div>
 
-          <div className="p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>EFECTIVIDAD (WIN RATE)</span>
-              <Award className="w-4 h-4 text-cyan-400" />
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
+              <span className="truncate">WIN RATE</span>
+              <Award className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400 shrink-0" />
             </div>
-            <div className="text-2xl font-extrabold font-mono">
+            <div className="text-base sm:text-2xl font-extrabold font-mono">
               {stats.winRate.toFixed(1)}%
             </div>
-            <p className="text-xs text-slate-400 mt-3">
-              Ganadas: <strong className="text-emerald-400">{stats.wins}</strong>{" "}
-              | Perdidas: <strong className="text-red-400">{stats.losses}</strong>{" "}
-              | Abiertas: <strong className="text-amber-300">{stats.openTrades}</strong>
+            <p className="text-[10px] sm:text-xs text-slate-400 mt-2.5 truncate">
+              <strong className="text-emerald-400">{stats.wins}W</strong> /{" "}
+              <strong className="text-red-400">{stats.losses}L</strong> ·{" "}
+              <strong className="text-amber-300">{stats.openTrades}</strong> act
             </p>
           </div>
 
-          <div className="p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>PRÓXIMO MONTO (RIESGO)</span>
-              <Gauge className="w-4 h-4 text-indigo-400" />
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
+              <span className="truncate">PRÓX. ENTRADA</span>
+              <Gauge className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-400 shrink-0" />
             </div>
-            <div className="text-2xl font-extrabold font-mono text-indigo-300">
+            <div className="text-base sm:text-2xl font-extrabold font-mono text-indigo-300 truncate">
               {stats.riskPreview.stakeAmount.toFixed(2)}{" "}
-              <span className="text-sm font-normal text-slate-400">USD</span>
+              <span className="text-[10px] sm:text-sm font-normal text-slate-400">
+                USD
+              </span>
             </div>
-            <p className="text-xs text-slate-400 mt-3">
-              Modo:{" "}
-              <strong className="text-slate-200">
-                {config.sizingMode === "percent_balance"
-                  ? `${config.riskPercent}% del saldo`
-                  : config.sizingMode.toUpperCase()}
-              </strong>{" "}
-              | Margen SL: {stats.riskPreview.remainingLossBudget.toFixed(2)} USD
+            <p className="text-[10px] sm:text-xs text-slate-400 mt-2.5 truncate">
+              {config.sizingMode === "percent_balance"
+                ? `${config.riskPercent}% saldo`
+                : config.sizingMode.toUpperCase()}{" "}
+              · SL disp: {stats.riskPreview.remainingLossBudget.toFixed(0)}
             </p>
           </div>
         </div>
 
+        {/* Live Multi-Asset Market Radar (Payouts + Traders Mood + Signals) */}
+        {marketPreview.radar && marketPreview.radar.length > 0 && (
+          <div className="flex lg:grid lg:grid-cols-6 gap-2.5 overflow-x-auto no-scrollbar pb-1">
+            {marketPreview.radar.map((item) => {
+              const active = selectedPair === item.basePair;
+              return (
+                <button
+                  key={item.basePair}
+                  type="button"
+                  onClick={() => setSelectedPair(item.basePair)}
+                  className={`min-w-[148px] lg:min-w-0 p-3 rounded-xl border text-left transition shrink-0 ${
+                    active
+                      ? "bg-emerald-500/10 border-emerald-500/50"
+                      : "bg-[#0f1626] border-slate-800 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <span className="font-bold text-xs text-slate-100 truncate">
+                      {item.pair}
+                    </span>
+                    <span className="text-[10px] font-mono font-bold text-emerald-400">
+                      {item.payoutPct}%
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                    <span>RSI {item.rsi.toFixed(0)}</span>
+                    <span
+                      className={
+                        item.signal === "CALL"
+                          ? "text-emerald-400 font-bold"
+                          : item.signal === "PUT"
+                            ? "text-red-400 font-bold"
+                            : "text-slate-500"
+                      }
+                    >
+                      {item.signal ?? "ESP"}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 w-full rounded-full bg-red-500/40 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-400"
+                      style={{ width: `${item.moodCallPct}%` }}
+                    />
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
         {/* Chart + Control Center Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Live Candlestick & Indicators Chart */}
-          <div className="lg:col-span-7 p-5 rounded-2xl bg-[#0f1626] border border-slate-800 flex flex-col justify-between">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6">
+          {/* Live Candlestick & Traders Mood */}
+          <div className="lg:col-span-7 p-4 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800 flex flex-col justify-between">
             <div>
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-                <h2 className="font-bold text-base flex items-center gap-2">
-                  <Activity className="w-4 h-4 text-emerald-400" />
-                  Monitor de Velas & Bandas de Bollinger
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 mb-3.5">
+                <h2 className="font-bold text-sm sm:text-base flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-emerald-400 shrink-0" />
+                  Velas, Bollinger & Traders Mood
                 </h2>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                   {AVAILABLE_PAIRS.map((p) => (
                     <button
                       key={p}
                       onClick={() => setSelectedPair(p)}
-                      className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                         selectedPair === p
                           ? "bg-emerald-500 text-slate-950"
                           : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
@@ -588,61 +716,89 @@ export function TradingDashboard({
                 emaFastPeriod={config.strategyParams.emaFast}
                 emaSlowPeriod={config.strategyParams.emaSlow}
               />
+
+              {/* IQ Option Traders Mood Sentiment Gauge */}
+              <div className="mt-3.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-semibold">
+                  <span className="text-emerald-400 flex items-center gap-1">
+                    <Radio className="w-3 h-3" /> Traders Mood CALL: {callMood}%
+                  </span>
+                  <span className="text-red-400">PUT: {putMood}%</span>
+                </div>
+                <div className="h-2.5 w-full rounded-full bg-red-500/80 overflow-hidden flex">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-500"
+                    style={{ width: `${callMood}%` }}
+                  />
+                </div>
+              </div>
             </div>
 
-            <div className="mt-4 p-3 rounded-xl bg-[#070b14] border border-slate-800/90 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
-              <span>
+            <div className="mt-3.5 p-3 rounded-xl bg-[#070b14] border border-slate-800/90 text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5">
+              <span className="leading-relaxed">
                 <strong>Diagnóstico ({config.strategy.toUpperCase()}):</strong>{" "}
                 {marketPreview.analysis.reason}
               </span>
-              <span className="font-mono text-slate-400">
+              <span className="font-mono text-[11px] text-slate-400 shrink-0">
                 Confianza: {marketPreview.analysis.confidence}%
               </span>
             </div>
           </div>
 
-          {/* Configuration Tabs */}
-          <div className="lg:col-span-5 p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-[#070b14] border border-slate-800 mb-5">
+          {/* 4-Tab Configuration Center */}
+          <div className="lg:col-span-5 p-4 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#070b14] border border-slate-800 mb-4">
               <button
                 type="button"
                 onClick={() => setActiveTab("strategy")}
-                className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                className={`py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 transition ${
                   activeTab === "strategy"
                     ? "bg-emerald-500 text-slate-950"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <Sliders className="w-3.5 h-3.5" />
-                Estrategia
+                <Sliders className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Estrategia</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab("risk")}
-                className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                className={`py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 transition ${
                   activeTab === "risk"
                     ? "bg-emerald-500 text-slate-950"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <Settings2 className="w-3.5 h-3.5" />
-                Riesgo
+                <Settings2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Riesgo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("lab")}
+                className={`py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 transition ${
+                  activeTab === "lab"
+                    ? "bg-emerald-500 text-slate-950"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <FlaskConical className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Lab/API</span>
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab("broker")}
-                className={`py-2 px-2 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition ${
+                className={`py-2 px-1.5 rounded-lg text-[11px] sm:text-xs font-semibold flex items-center justify-center gap-1 transition ${
                   activeTab === "broker"
                     ? "bg-emerald-500 text-slate-950"
                     : "text-slate-400 hover:text-white"
                 }`}
               >
-                <KeyRound className="w-3.5 h-3.5" />
-                IQ Option
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">IQ Option</span>
               </button>
             </div>
 
-            <form onSubmit={handleSaveConfig} className="space-y-4 text-sm">
+            <form onSubmit={handleSaveConfig} className="space-y-3.5 text-sm">
               {activeTab === "strategy" && (
                 <>
                   <div>
@@ -664,7 +820,7 @@ export function TradingDashboard({
                                 setForm({ ...form, marketTypes: next });
                               }
                             }}
-                            className={`px-3 py-2 rounded-xl border text-xs font-semibold text-left transition ${
+                            className={`px-3 py-2.5 rounded-xl border text-xs font-semibold text-left transition ${
                               checked
                                 ? "bg-emerald-500/15 border-emerald-500/50 text-emerald-300"
                                 : "bg-[#070b14] border-slate-800 text-slate-400"
@@ -687,24 +843,24 @@ export function TradingDashboard({
                       onChange={(e) =>
                         setForm({ ...form, strategy: e.target.value })
                       }
-                      className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-sm"
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-sm"
                     >
                       <option value="bollinger_rsi">
-                        Bandas de Bollinger + RSI (Reversión Precisa)
+                        Bandas de Bollinger + RSI (Reversión)
                       </option>
                       <option value="ema_rsi">
-                        Cruce EMAs (9/21) + Filtro RSI (Tendencia)
+                        Cruce EMAs (9/21) + RSI (Tendencia)
                       </option>
                       <option value="mhi">
-                        Patrón MHI + Filtro Anti-Doji (Binarias / OTC)
+                        Patrón MHI + Anti-Doji (Binarias/OTC)
                       </option>
                       <option value="confluence">
-                        Confluencia VIP (Bollinger + Rechazo de Mecha + RSI)
+                        Confluencia VIP (BB + Mecha + RSI)
                       </option>
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[11px] text-slate-400 mb-1">
                         Vela
@@ -717,11 +873,11 @@ export function TradingDashboard({
                             timeframeSeconds: Number(e.target.value),
                           })
                         }
-                        className="w-full px-2.5 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                        className="w-full px-2 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                       >
-                        <option value={60}>1 Minuto</option>
-                        <option value={300}>5 Minutos</option>
-                        <option value={900}>15 Minutos</option>
+                        <option value={60}>1m</option>
+                        <option value={300}>5m</option>
+                        <option value={900}>15m</option>
                       </select>
                     </div>
 
@@ -737,7 +893,7 @@ export function TradingDashboard({
                             expirationMinutes: Number(e.target.value),
                           })
                         }
-                        className="w-full px-2.5 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                        className="w-full px-2 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                       >
                         <option value={1}>1 Min</option>
                         <option value={5}>5 Min</option>
@@ -747,7 +903,7 @@ export function TradingDashboard({
 
                     <div>
                       <label className="block text-[11px] text-slate-400 mb-1">
-                        Payout Mín %
+                        Payout %
                       </label>
                       <input
                         type="number"
@@ -760,68 +916,54 @@ export function TradingDashboard({
                             minPayout: Number(e.target.value),
                           })
                         }
-                        className="w-full px-2.5 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                        className="w-full px-2.5 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                       />
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">
-                        RSI Sobreventa (CALL)
-                      </label>
+                  <div className="space-y-2 pt-1">
+                    <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
                       <input
-                        type="number"
-                        min={10}
-                        max={45}
-                        value={form.strategyParams.rsiOversold}
+                        type="checkbox"
+                        checked={form.useTradersMood}
                         onChange={(e) =>
-                          setForm({
-                            ...form,
-                            strategyParams: {
-                              ...form.strategyParams,
-                              rsiOversold: Number(e.target.value),
-                            },
-                          })
+                          setForm({ ...form, useTradersMood: e.target.checked })
                         }
-                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                        className="rounded accent-emerald-500 mt-0.5"
                       />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] text-slate-400 mb-1">
-                        RSI Sobrecompra (PUT)
-                      </label>
-                      <input
-                        type="number"
-                        min={55}
-                        max={90}
-                        value={form.strategyParams.rsiOverbought}
-                        onChange={(e) =>
-                          setForm({
-                            ...form,
-                            strategyParams: {
-                              ...form.strategyParams,
-                              rsiOverbought: Number(e.target.value),
-                            },
-                          })
-                        }
-                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
-                      />
-                    </div>
-                  </div>
+                      <span>
+                        Confirmar entradas con{" "}
+                        <strong>Traders Mood ({form.minMoodPct}%+)</strong>
+                      </span>
+                    </label>
 
-                  <label className="flex items-center gap-2.5 text-xs text-slate-300 cursor-pointer pt-1">
-                    <input
-                      type="checkbox"
-                      checked={form.preferOtc}
-                      onChange={(e) =>
-                        setForm({ ...form, preferOtc: e.target.checked })
-                      }
-                      className="rounded accent-emerald-500"
-                    />
-                    Cambiar automáticamente a pares OTC si el mercado normal está
-                    cerrado
-                  </label>
+                    <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.candleSyncMode}
+                        onChange={(e) =>
+                          setForm({ ...form, candleSyncMode: e.target.checked })
+                        }
+                        className="rounded accent-emerald-500 mt-0.5"
+                      />
+                      <span>
+                        Sincronizar a apertura exacta de vela (
+                        <code>:00s</code> sin repintado)
+                      </span>
+                    </label>
+
+                    <label className="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={form.preferOtc}
+                        onChange={(e) =>
+                          setForm({ ...form, preferOtc: e.target.checked })
+                        }
+                        className="rounded accent-emerald-500 mt-0.5"
+                      />
+                      <span>Cambiar automáticamente a pares OTC</span>
+                    </label>
+                  </div>
                 </>
               )}
 
@@ -836,7 +978,7 @@ export function TradingDashboard({
                       onChange={(e) =>
                         setForm({ ...form, sizingMode: e.target.value })
                       }
-                      className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-sm"
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-sm"
                     >
                       <option value="percent_balance">
                         Porcentaje Dinámico del Saldo (% Balance)
@@ -851,10 +993,10 @@ export function TradingDashboard({
                     </select>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] text-slate-400 mb-1">
-                        Riesgo por Trade (% Saldo)
+                        Riesgo (% Saldo)
                       </label>
                       <input
                         type="number"
@@ -868,12 +1010,12 @@ export function TradingDashboard({
                             riskPercent: Number(e.target.value),
                           })
                         }
-                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                       />
                     </div>
                     <div>
                       <label className="block text-[11px] text-slate-400 mb-1">
-                        Monto Fijo Base (USD)
+                        Monto Fijo (USD)
                       </label>
                       <input
                         type="number"
@@ -886,15 +1028,15 @@ export function TradingDashboard({
                             fixedAmount: Number(e.target.value),
                           })
                         }
-                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                       />
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3">
+                  <div className="grid grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] text-emerald-400 mb-1">
-                        Stop Win Diario (% Meta)
+                        Stop Win Diario (%)
                       </label>
                       <input
                         type="number"
@@ -908,12 +1050,12 @@ export function TradingDashboard({
                             dailyStopWinPct: Number(e.target.value),
                           })
                         }
-                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                       />
                     </div>
                     <div>
                       <label className="block text-[11px] text-red-400 mb-1">
-                        Stop Loss Diario (% Máx)
+                        Stop Loss Diario (%)
                       </label>
                       <input
                         type="number"
@@ -927,52 +1069,10 @@ export function TradingDashboard({
                             dailyStopLossPct: Number(e.target.value),
                           })
                         }
-                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                        className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                       />
                     </div>
                   </div>
-
-                  {form.sizingMode === "martingale" && (
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">
-                          Máx. Niveles Martingala
-                        </label>
-                        <input
-                          type="number"
-                          min={1}
-                          max={3}
-                          value={form.maxMartingaleSteps}
-                          onChange={(e) =>
-                            setForm({
-                              ...form,
-                              maxMartingaleSteps: Number(e.target.value),
-                            })
-                          }
-                          className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] text-slate-400 mb-1">
-                          Multiplicador (Ej. 2.2x)
-                        </label>
-                        <input
-                          type="number"
-                          step="0.1"
-                          min={1.6}
-                          max={3.0}
-                          value={form.martingaleMultiplier}
-                          onChange={(e) =>
-                            setForm({
-                              ...form,
-                              martingaleMultiplier: Number(e.target.value),
-                            })
-                          }
-                          className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
-                        />
-                      </div>
-                    </div>
-                  )}
 
                   <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800 text-xs space-y-2">
                     <div className="font-semibold text-slate-300">
@@ -984,21 +1084,104 @@ export function TradingDashboard({
                         min={10}
                         value={customDemoAmount}
                         onChange={(e) => setCustomDemoAmount(e.target.value)}
-                        className="w-full px-3 py-1.5 rounded-lg bg-[#0f1626] border border-slate-700 text-xs"
+                        className="w-full px-3 py-2 rounded-lg bg-[#0f1626] border border-slate-700 text-base sm:text-xs"
                       />
                       <button
                         type="button"
                         onClick={() =>
                           handleResetDemo(Number(customDemoAmount) || 1000, true)
                         }
-                        className="shrink-0 inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                        className="shrink-0 inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        Reiniciar Demo
+                        Aplicar
                       </button>
                     </div>
                   </div>
                 </>
+              )}
+
+              {activeTab === "lab" && (
+                <div className="space-y-3.5">
+                  <div className="p-3.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-200">
+                        Backtester Cuantitativo (180 Velas)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={btLoading}
+                        onClick={handleRunBacktest}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition"
+                      >
+                        {btLoading ? "Calculando..." : "Simular Estrategia"}
+                      </button>
+                    </div>
+
+                    {btResult ? (
+                      <div className="grid grid-cols-2 gap-2 pt-1 text-xs font-mono">
+                        <div className="p-2 rounded-lg bg-[#0f1626] border border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">
+                            WIN RATE ({btResult.totalTrades} OPS)
+                          </span>
+                          <strong className="text-emerald-400">
+                            {btResult.winRate}% ({btResult.wins}W/
+                            {btResult.losses}L)
+                          </strong>
+                        </div>
+                        <div className="p-2 rounded-lg bg-[#0f1626] border border-slate-800">
+                          <span className="text-[10px] text-slate-400 block">
+                            RETORNO / MAX DD
+                          </span>
+                          <strong
+                            className={
+                              btResult.netProfit >= 0
+                                ? "text-emerald-400"
+                                : "text-red-400"
+                            }
+                          >
+                            {btResult.roiPct >= 0 ? "+" : ""}
+                            {btResult.roiPct}% (DD {btResult.maxDrawdownPct}%)
+                          </strong>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-400">
+                        Evalúa cómo rinde {form.strategy.toUpperCase()} en{" "}
+                        {marketPreview.pair} con tu riesgo actual antes de
+                        operar.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="p-3.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-slate-200">
+                        Webhook API (TradingView / Señales)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (config.webhookToken) {
+                            navigator.clipboard.writeText(config.webhookToken);
+                            notify("ok", "Token de Webhook copiado.");
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 text-[11px] text-emerald-400 hover:text-emerald-300 font-semibold"
+                      >
+                        <Copy className="w-3 h-3" /> Copiar Token
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Envía alertas <code>POST /api/bot/webhook</code> con tu
+                      token para ejecutar entradas automáticas con tu gestión de
+                      riesgo:
+                    </p>
+                    <pre className="p-2 rounded-lg bg-[#0f1626] text-[10px] text-cyan-300 overflow-x-auto font-mono">
+                      {`{"token":"${config.webhookToken?.slice(0, 14)}...","asset":"EURUSD","direction":"CALL"}`}
+                    </pre>
+                  </div>
+                </div>
               )}
 
               {activeTab === "broker" && (
@@ -1012,99 +1195,164 @@ export function TradingDashboard({
                       onChange={(e) =>
                         setForm({ ...form, executionMode: e.target.value })
                       }
-                      className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
+                      className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                     >
                       <option value="CLOUD_DEMO">
-                        Simulador Demo en Nube (Funciona directo en Vercel sin PC)
+                        Simulador Demo en Nube (Directo en Vercel)
                       </option>
                       <option value="IQ_WORKER">
-                        Conexión Directa IQ Option (Motor Python WebSocket)
+                        Conexión Directa IQ Option (Motor Python v2)
                       </option>
                     </select>
                   </div>
 
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setForm({ ...form, accountType: "PRACTICE" })
+                      }
+                      className={`py-2 rounded-xl border text-xs font-bold ${
+                        form.accountType === "PRACTICE"
+                          ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                          : "bg-[#070b14] border-slate-800 text-slate-400"
+                      }`}
+                    >
+                      PRACTICE (Demo)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, accountType: "REAL" })}
+                      className={`py-2 rounded-xl border text-xs font-bold ${
+                        form.accountType === "REAL"
+                          ? "bg-emerald-500/20 border-emerald-500 text-emerald-300"
+                          : "bg-[#070b14] border-slate-800 text-slate-400"
+                      }`}
+                    >
+                      REAL
+                    </button>
+                  </div>
+
                   <div>
-                    <label className="block text-xs font-semibold uppercase text-slate-400 mb-1.5">
-                      Tipo de Cuenta en IQ Option
+                    <label className="block text-[11px] text-slate-400 mb-1">
+                      Método de Autenticación IQ Option
                     </label>
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() =>
-                          setForm({ ...form, accountType: "PRACTICE" })
+                          setForm({ ...form, iqAuthMethod: "PASSWORD" })
                         }
-                        className={`py-2 rounded-xl border text-xs font-bold ${
-                          form.accountType === "PRACTICE"
-                            ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                        className={`py-2 rounded-xl border text-xs font-semibold ${
+                          form.iqAuthMethod === "PASSWORD"
+                            ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"
                             : "bg-[#070b14] border-slate-800 text-slate-400"
                         }`}
                       >
-                        PRACTICE (Demo)
+                        Correo + Clave
                       </button>
                       <button
                         type="button"
-                        onClick={() => setForm({ ...form, accountType: "REAL" })}
-                        className={`py-2 rounded-xl border text-xs font-bold ${
-                          form.accountType === "REAL"
-                            ? "bg-emerald-500/20 border-emerald-500 text-emerald-300"
+                        onClick={() =>
+                          setForm({ ...form, iqAuthMethod: "SSID" })
+                        }
+                        className={`py-2 rounded-xl border text-xs font-semibold ${
+                          form.iqAuthMethod === "SSID"
+                            ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"
                             : "bg-[#070b14] border-slate-800 text-slate-400"
                         }`}
                       >
-                        REAL
+                        Token Sesión SSID
                       </button>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Correo de IQ Option
-                    </label>
-                    <input
-                      type="email"
-                      value={form.iqEmail || ""}
-                      onChange={(e) =>
-                        setForm({ ...form, iqEmail: e.target.value })
-                      }
-                      placeholder="correo-iqoption@ejemplo.com"
-                      className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
-                    />
-                  </div>
+                  {form.iqAuthMethod === "SSID" ? (
+                    <div>
+                      <label className="block text-[11px] text-slate-400 mb-1">
+                        Token Cookie / WebSocket SSID{" "}
+                        {config.hasIqSsid && (
+                          <span className="text-emerald-400">
+                            (✓ SSID Cifrado)
+                          </span>
+                        )}
+                      </label>
+                      <input
+                        type="password"
+                        value={iqSsidInput}
+                        onChange={(e) => setIqSsidInput(e.target.value)}
+                        placeholder={
+                          config.hasIqSsid
+                            ? "•••••••• (SSID guardado, vacío para conservar)"
+                            : 'Pega tu ssid o 42["ssid","..."]'
+                        }
+                        className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
+                      />
+                    </div>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="block text-[11px] text-slate-400 mb-1">
+                          Correo de IQ Option
+                        </label>
+                        <input
+                          type="email"
+                          value={form.iqEmail || ""}
+                          onChange={(e) =>
+                            setForm({ ...form, iqEmail: e.target.value })
+                          }
+                          placeholder="correo-iqoption@ejemplo.com"
+                          className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
+                        />
+                      </div>
 
-                  <div>
-                    <label className="block text-[11px] text-slate-400 mb-1">
-                      Clave de IQ Option{" "}
-                      {config.hasIqPassword && (
-                        <span className="text-emerald-400">
-                          (✓ Cifrada con AES-256)
-                        </span>
-                      )}
-                    </label>
-                    <input
-                      type="password"
-                      value={iqPasswordInput}
-                      onChange={(e) => setIqPasswordInput(e.target.value)}
-                      placeholder={
-                        config.hasIqPassword
-                          ? "•••••••• (dejar vacío para conservar)"
-                          : "Ingresa tu contraseña de IQ Option"
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs"
-                    />
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
-                    Para operar sobre tu cuenta real/practice de IQ Option sin
-                    bloqueos de IP, ejecuta <code className="text-emerald-300">iniciar_motor_iq.bat</code>{" "}
-                    en tu PC o despliega el contenedor <code className="text-cyan-300">worker/</code>. Se sincroniza
-                    automáticamente con este panel.
-                  </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="col-span-2">
+                          <label className="block text-[11px] text-slate-400 mb-1">
+                            Clave{" "}
+                            {config.hasIqPassword && (
+                              <span className="text-emerald-400">(✓ AES)</span>
+                            )}
+                          </label>
+                          <input
+                            type="password"
+                            value={iqPasswordInput}
+                            onChange={(e) => setIqPasswordInput(e.target.value)}
+                            placeholder={
+                              config.hasIqPassword
+                                ? "••••••••"
+                                : "Contraseña IQ"
+                            }
+                            className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] text-slate-400 mb-1">
+                            2FA (Opc.)
+                          </label>
+                          <input
+                            type="text"
+                            value={form.iqTwoFactorCode || ""}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                iqTwoFactorCode: e.target.value,
+                              })
+                            }
+                            placeholder="SMS/App"
+                            className="w-full px-2.5 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
                 </>
               )}
 
               <button
                 type="submit"
                 disabled={saving}
-                className="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-xs uppercase tracking-wider transition"
+                className="w-full py-3 sm:py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-xs uppercase tracking-wider transition"
               >
                 {saving ? "Guardando cambios..." : "Guardar Configuración"}
               </button>
@@ -1112,73 +1360,40 @@ export function TradingDashboard({
           </div>
         </div>
 
-        {/* Live Trade Log Table */}
+        {/* Live Trade Log: Mobile Cards (< md) + Desktop Table (>= md) */}
         <div className="rounded-2xl bg-[#0f1626] border border-slate-800 overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
-            <h2 className="font-bold text-base">
-              Historial de Operaciones en Tiempo Real
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
+            <h2 className="font-bold text-sm sm:text-base">
+              Historial de Operaciones
             </h2>
-            <span className="text-xs text-slate-400">
-              Últimas {trades.length} operaciones registradas
+            <span className="text-[11px] sm:text-xs text-slate-400">
+              {trades.length} recientes
             </span>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#070b14] text-slate-400 uppercase tracking-wider">
-                <tr>
-                  <th className="py-3 px-4">Hora</th>
-                  <th className="py-3 px-4">Activo</th>
-                  <th className="py-3 px-4">Mercado</th>
-                  <th className="py-3 px-4">Orden</th>
-                  <th className="py-3 px-4">Estrategia</th>
-                  <th className="py-3 px-4">Monto</th>
-                  <th className="py-3 px-4">Payout</th>
-                  <th className="py-3 px-4">Entrada / Salida</th>
-                  <th className="py-3 px-4">Estado</th>
-                  <th className="py-3 px-4 text-right">Resultado</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/80">
-                {trades.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={10}
-                      className="py-10 text-center text-slate-500 text-sm"
-                    >
-                      Aún no hay operaciones. Pulsa{" "}
-                      <strong className="text-emerald-400">Iniciar Bot</strong> o{" "}
-                      <strong className="text-cyan-300">
-                        Probar Entrada Demo
-                      </strong>{" "}
-                      arriba para comenzar.
-                    </td>
-                  </tr>
-                ) : (
-                  trades.map((t) => {
-                    const isCall =
-                      t.direction === "CALL" || t.direction === "BUY";
-                    return (
-                      <tr
-                        key={t.id}
-                        className="hover:bg-slate-800/30 transition font-mono"
-                      >
-                        <td className="py-3 px-4 text-slate-400">
-                          {new Date(t.openedAt).toLocaleTimeString("es-CO", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                            second: "2-digit",
-                          })}
-                        </td>
-                        <td className="py-3 px-4 font-bold text-slate-200">
-                          {t.asset}
-                        </td>
-                        <td className="py-3 px-4 uppercase text-slate-400">
-                          {t.marketType}
-                        </td>
-                        <td className="py-3 px-4">
+          {trades.length === 0 ? (
+            <div className="py-10 px-4 text-center text-slate-500 text-xs sm:text-sm">
+              Aún no hay operaciones. Pulsa{" "}
+              <strong className="text-emerald-400">Iniciar Bot</strong> o{" "}
+              <strong className="text-cyan-300">Probar Demo</strong> para
+              comenzar.
+            </div>
+          ) : (
+            <>
+              {/* Mobile Cards View */}
+              <div className="md:hidden divide-y divide-slate-800/80">
+                {trades.map((t) => {
+                  const isCall =
+                    t.direction === "CALL" || t.direction === "BUY";
+                  return (
+                    <div key={t.id} className="p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold font-mono text-sm text-slate-100">
+                            {t.asset}
+                          </span>
                           <span
-                            className={`px-2 py-0.5 rounded font-bold ${
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold font-mono ${
                               isCall
                                 ? "bg-emerald-500/15 text-emerald-400"
                                 : "bg-red-500/15 text-red-400"
@@ -1187,59 +1402,200 @@ export function TradingDashboard({
                             {isCall ? "▲ " : "▼ "}
                             {t.direction}
                           </span>
-                        </td>
-                        <td className="py-3 px-4 font-sans text-slate-300">
-                          {t.strategy}
-                          {t.martingaleStep > 0 && (
-                            <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
-                              MG{t.martingaleStep}
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-3 px-4 text-slate-200">
-                          {t.stakeAmount.toFixed(2)} USD
-                        </td>
-                        <td className="py-3 px-4 text-slate-400">
-                          {t.payoutPct}%
-                        </td>
-                        <td className="py-3 px-4 text-slate-400">
-                          {t.entryPrice} → {t.exitPrice ?? "..."}
-                        </td>
-                        <td className="py-3 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                              t.status === "WIN"
-                                ? "bg-emerald-500/20 text-emerald-300"
-                                : t.status === "LOSS"
-                                  ? "bg-red-500/20 text-red-300"
-                                  : "bg-amber-500/20 text-amber-300"
-                            }`}
-                          >
-                            {t.status}
+                          <span className="text-[10px] uppercase px-1.5 py-0.5 rounded bg-slate-800 text-slate-400">
+                            {t.marketType}
                           </span>
-                        </td>
-                        <td
-                          className={`py-3 px-4 text-right font-bold ${
-                            t.profit > 0
-                              ? "text-emerald-400"
-                              : t.profit < 0
-                                ? "text-red-400"
-                                : "text-slate-400"
+                        </div>
+
+                        <span
+                          className={`font-mono font-bold text-sm ${
+                            t.status === "OPEN"
+                              ? "text-amber-300"
+                              : t.profit > 0
+                                ? "text-emerald-400"
+                                : t.profit < 0
+                                  ? "text-red-400"
+                                  : "text-slate-400"
                           }`}
                         >
                           {t.status === "OPEN"
-                            ? "En curso..."
+                            ? "EN CURSO"
                             : `${t.profit >= 0 ? "+" : ""}${t.profit.toFixed(2)} USD`}
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
-          </div>
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
+                        <span>
+                          Monto:{" "}
+                          <strong className="text-slate-200">
+                            {t.stakeAmount.toFixed(2)} USD
+                          </strong>{" "}
+                          ({t.payoutPct}%)
+                        </span>
+                        <span>
+                          {new Date(t.openedAt).toLocaleTimeString("es-CO", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                            second: "2-digit",
+                          })}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        <span>
+                          {t.strategy}
+                          {t.martingaleStep > 0
+                            ? ` (MG${t.martingaleStep})`
+                            : ""}
+                        </span>
+                        <span className="font-mono">
+                          {t.entryPrice} → {t.exitPrice ?? "..."}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table View */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#070b14] text-slate-400 uppercase tracking-wider">
+                    <tr>
+                      <th className="py-3 px-4">Hora</th>
+                      <th className="py-3 px-4">Activo</th>
+                      <th className="py-3 px-4">Mercado</th>
+                      <th className="py-3 px-4">Orden</th>
+                      <th className="py-3 px-4">Estrategia</th>
+                      <th className="py-3 px-4">Monto</th>
+                      <th className="py-3 px-4">Payout</th>
+                      <th className="py-3 px-4">Entrada / Salida</th>
+                      <th className="py-3 px-4">Estado</th>
+                      <th className="py-3 px-4 text-right">Resultado</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80">
+                    {trades.map((t) => {
+                      const isCall =
+                        t.direction === "CALL" || t.direction === "BUY";
+                      return (
+                        <tr
+                          key={t.id}
+                          className="hover:bg-slate-800/30 transition font-mono"
+                        >
+                          <td className="py-3 px-4 text-slate-400">
+                            {new Date(t.openedAt).toLocaleTimeString("es-CO", {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                              second: "2-digit",
+                            })}
+                          </td>
+                          <td className="py-3 px-4 font-bold text-slate-200">
+                            {t.asset}
+                          </td>
+                          <td className="py-3 px-4 uppercase text-slate-400">
+                            {t.marketType}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold ${
+                                isCall
+                                  ? "bg-emerald-500/15 text-emerald-400"
+                                  : "bg-red-500/15 text-red-400"
+                              }`}
+                            >
+                              {isCall ? "▲ " : "▼ "}
+                              {t.direction}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-sans text-slate-300">
+                            {t.strategy}
+                            {t.martingaleStep > 0 && (
+                              <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
+                                MG{t.martingaleStep}
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-slate-200">
+                            {t.stakeAmount.toFixed(2)} USD
+                          </td>
+                          <td className="py-3 px-4 text-slate-400">
+                            {t.payoutPct}%
+                          </td>
+                          <td className="py-3 px-4 text-slate-400">
+                            {t.entryPrice} → {t.exitPrice ?? "..."}
+                          </td>
+                          <td className="py-3 px-4">
+                            <span
+                              className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                                t.status === "WIN"
+                                  ? "bg-emerald-500/20 text-emerald-300"
+                                  : t.status === "LOSS"
+                                    ? "bg-red-500/20 text-red-300"
+                                    : "bg-amber-500/20 text-amber-300"
+                              }`}
+                            >
+                              {t.status}
+                            </span>
+                          </td>
+                          <td
+                            className={`py-3 px-4 text-right font-bold ${
+                              t.profit > 0
+                                ? "text-emerald-400"
+                                : t.profit < 0
+                                  ? "text-red-400"
+                                  : "text-slate-400"
+                            }`}
+                          >
+                            {t.status === "OPEN"
+                              ? "En curso..."
+                              : `${t.profit >= 0 ? "+" : ""}${t.profit.toFixed(2)} USD`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       </main>
+
+      {/* Mobile Sticky Bottom Action Bar (< sm) */}
+      <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-[#0b1120]/95 backdrop-blur-lg border-t border-slate-800 px-3.5 py-3 flex items-center gap-2.5">
+        {config.executionMode === "CLOUD_DEMO" && (
+          <button
+            onClick={handleForceDemoTrade}
+            disabled={ticking}
+            className="flex-1 py-3 rounded-xl bg-slate-800 active:bg-slate-700 border border-slate-700 text-xs font-bold text-cyan-300 flex items-center justify-center gap-1.5"
+          >
+            <Zap className="w-4 h-4" />
+            {ticking ? "Simulando..." : "Probar Demo"}
+          </button>
+        )}
+        <button
+          onClick={handleToggleBot}
+          disabled={saving}
+          className={`flex-[1.3] py-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 shadow-lg ${
+            config.isRunning
+              ? "bg-red-500 text-white shadow-red-500/20"
+              : "bg-emerald-500 text-slate-950 shadow-emerald-500/20"
+          }`}
+        >
+          {config.isRunning ? (
+            <>
+              <Square className="w-4 h-4 fill-current" />
+              Detener Bot
+            </>
+          ) : (
+            <>
+              <Play className="w-4 h-4 fill-current" />
+              Iniciar Bot
+            </>
+          )}
+        </button>
+      </div>
     </div>
   );
 }

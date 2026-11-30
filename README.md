@@ -90,11 +90,12 @@ flowchart LR
 
 ## ✨ Características Principales
 
-- **🔐 Acceso Privado Multi-Usuario:** Registro e inicio de sesión con correo y contraseña mediante **Better Auth**, protección de rutas por *middleware* y aislamiento total de operaciones por cuenta.
-- **📊 Monitor Gráfico en Tiempo Real:** Visualización nativa en SVG de velas japonesas, canal sombreado de **Bandas de Bollinger**, **EMA rápida/lenta** y diagnóstico instantáneo de **RSI** y nivel de confianza de señal.
-- **🌐 Cobertura Multi-Mercado + Auto-OTC:** Soporte simultáneo para **Opciones Binarias/Turbo**, **Opciones Digitales**, **Forex (CFD)** y **Criptomonedas**, cambiando automáticamente al par `-OTC` cuando el mercado estándar cierra.
-- **🛡️ Filtro de Payout Inteligente:** Descarta entradas si el porcentaje de retorno pagado por el broker cae por debajo del umbral mínimo configurado (por defecto `80%`).
-- **👑 Gobernanza Centralizada (`/admin`):** Panel exclusivo de administración con métricas globales, auditoría de órdenes en vivo, control de saldos Demo, suspensión de cuentas y botón de **Parada de Emergencia Global**.
+- **🔐 Acceso Privado Multi-Usuario & Bitácora de Ingresos:** Registro e inicio de sesión con correo y contraseña mediante **Better Auth**, auditoría permanente de ingresos (`access_log` con fecha, IP y detección Móvil/Escritorio) y aislamiento total por cuenta.
+- **📱 Interfaz 100% Adaptativa (Mobile-First):** Diseñada para cualquier tamaño de celular, tablet o monitor, con barra inferior táctil tipo app nativa, tarjetas operativas móviles sin *scroll* horizontal y prevención de *auto-zoom* en iOS/Android.
+- **📊 Radar Multi-Par, Velas & Traders Mood:** Visualización nativa en SVG de velas japonesas, **Bandas de Bollinger**, **EMAs**, barra en vivo de **Traders Mood (`CALL %` vs `PUT %`)** y escáner simultáneo de múltiples pares.
+- **🔑 Triple Autenticación con IQ Option (`Password` · `SSID` · `2FA`):** Soporte de sesión directa por **Token `SSID` sanitizado** (inspirado en `BinaryOptionsTools-v2` y `cbtradersbd/IQ-Option-API`), código **2FA** y streaming WebSocket sin repintado al segundo `:00`.
+- **🧪 Backtester & Webhook API Integrados:** Simulador histórico instantáneo sobre 180 velas y endpoint `POST /api/bot/webhook` autenticado por token para recibir alertas automáticas desde **TradingView** o sistemas externos.
+- **👑 Gobernanza Centralizada (`/admin`):** Panel exclusivo de Super Administración (`leonardecojt@gmail.com`) con métricas globales, bitácora de ingresos, auditoría de órdenes, control de saldos Demo, suspensión de cuentas y **Parada de Emergencia Global**.
 
 ---
 

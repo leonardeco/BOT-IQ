@@ -22,13 +22,13 @@ export function CandlestickChart({
 }: CandlestickChartProps) {
   if (!candles || candles.length < 5) {
     return (
-      <div className="h-[290px] flex items-center justify-center text-sm text-slate-500">
+      <div className="h-[210px] sm:h-[260px] flex items-center justify-center text-xs sm:text-sm text-slate-500">
         Cargando gráfico de velas...
       </div>
     );
   }
 
-  const visible = candles.slice(-36);
+  const visible = candles.slice(-34);
   const allCloses = candles.map((c) => c.close);
   const emaFastAll = calcEMA(allCloses, emaFastPeriod);
   const emaSlowAll = calcEMA(allCloses, emaSlowPeriod);
@@ -57,7 +57,7 @@ export function CandlestickChart({
 
   const width = 760;
   const height = 260;
-  const rightAxisWidth = 68;
+  const rightAxisWidth = 72;
   const plotWidth = width - rightAxisWidth;
 
   const toY = (price: number) =>
@@ -66,23 +66,32 @@ export function CandlestickChart({
   const toX = (i: number) => stepX * i + stepX / 2;
 
   const upperPath = bbSeries
-    .map((b, i) => `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(b.upper).toFixed(1)}`)
+    .map(
+      (b, i) =>
+        `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(b.upper).toFixed(1)}`
+    )
     .join(" ");
   const middlePath = bbSeries
-    .map((b, i) => `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(b.middle).toFixed(1)}`)
+    .map(
+      (b, i) =>
+        `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(b.middle).toFixed(1)}`
+    )
     .join(" ");
   const lowerPath = bbSeries
-    .map((b, i) => `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(b.lower).toFixed(1)}`)
+    .map(
+      (b, i) =>
+        `${i === 0 ? "M" : "L"}${toX(i).toFixed(1)},${toY(b.lower).toFixed(1)}`
+    )
     .join(" ");
 
   const bandPolygon = [
-    ...bbSeries.map((b, i) => `${toX(i).toFixed(1)},${toY(b.upper).toFixed(1)}`),
-    ...[...bbSeries]
-      .reverse()
-      .map((b, revIdx) => {
-        const origIdx = bbSeries.length - 1 - revIdx;
-        return `${toX(origIdx).toFixed(1)},${toY(b.lower).toFixed(1)}`;
-      }),
+    ...bbSeries.map(
+      (b, i) => `${toX(i).toFixed(1)},${toY(b.upper).toFixed(1)}`
+    ),
+    ...[...bbSeries].reverse().map((b, revIdx) => {
+      const origIdx = bbSeries.length - 1 - revIdx;
+      return `${toX(origIdx).toFixed(1)},${toY(b.lower).toFixed(1)}`;
+    }),
   ].join(" ");
 
   const emaFastPath = emaFast
@@ -102,28 +111,30 @@ export function CandlestickChart({
 
   return (
     <div className="w-full">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 text-xs text-slate-400">
-        <div className="flex items-center gap-3">
-          <span className="font-bold text-slate-200 text-sm">{pair}</span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-0.5 bg-cyan-400 inline-block" /> BB({bbPeriod},{" "}
-            {bbStd})
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-2 text-[11px] sm:text-xs text-slate-400">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+          <span className="font-bold text-slate-100 text-xs sm:text-sm">
+            {pair}
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-0.5 bg-amber-400 inline-block" /> EMA {emaFastPeriod}
+            <span className="w-2 h-0.5 bg-cyan-400 inline-block" /> BB({bbPeriod})
           </span>
           <span className="inline-flex items-center gap-1">
-            <span className="w-2.5 h-0.5 bg-purple-400 inline-block" /> EMA {emaSlowPeriod}
+            <span className="w-2 h-0.5 bg-amber-400 inline-block" /> EMA {emaFastPeriod}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <span className="w-2 h-0.5 bg-purple-400 inline-block" /> EMA {emaSlowPeriod}
           </span>
         </div>
-        <span className="font-mono text-emerald-400 font-semibold">
-          Precio: {lastClose.toFixed(decimals)}
+        <span className="font-mono text-emerald-400 font-semibold text-xs">
+          {lastClose.toFixed(decimals)}
         </span>
       </div>
 
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-[260px] rounded-xl bg-[#070b14] border border-slate-800/80 select-none"
+        preserveAspectRatio="none"
+        className="w-full h-[205px] sm:h-[260px] rounded-xl bg-[#070b14] border border-slate-800/80 select-none"
       >
         {/* Horizontal Grid */}
         {gridLevels.map((lvl, idx) => {
@@ -139,10 +150,10 @@ export function CandlestickChart({
                 strokeDasharray="3 3"
               />
               <text
-                x={plotWidth + 6}
+                x={plotWidth + 5}
                 y={y + 3}
                 fill="#64748b"
-                fontSize="10"
+                fontSize="10.5"
                 fontFamily="monospace"
               >
                 {lvl.toFixed(decimals)}
@@ -152,13 +163,13 @@ export function CandlestickChart({
         })}
 
         {/* Bollinger Shaded Channel */}
-        <polygon points={bandPolygon} fill="#06b6d4" fillOpacity="0.06" />
+        <polygon points={bandPolygon} fill="#06b6d4" fillOpacity="0.07" />
         <path
           d={upperPath}
           fill="none"
           stroke="#22d3ee"
-          strokeOpacity="0.55"
-          strokeWidth="1.2"
+          strokeOpacity="0.6"
+          strokeWidth="1.3"
         />
         <path
           d={middlePath}
@@ -172,8 +183,8 @@ export function CandlestickChart({
           d={lowerPath}
           fill="none"
           stroke="#22d3ee"
-          strokeOpacity="0.55"
-          strokeWidth="1.2"
+          strokeOpacity="0.6"
+          strokeWidth="1.3"
         />
 
         {/* EMAs */}
@@ -181,15 +192,15 @@ export function CandlestickChart({
           d={emaFastPath}
           fill="none"
           stroke="#fbbf24"
-          strokeOpacity="0.8"
-          strokeWidth="1.3"
+          strokeOpacity="0.85"
+          strokeWidth="1.4"
         />
         <path
           d={emaSlowPath}
           fill="none"
           stroke="#c084fc"
-          strokeOpacity="0.75"
-          strokeWidth="1.3"
+          strokeOpacity="0.8"
+          strokeWidth="1.4"
         />
 
         {/* Candlesticks */}
@@ -202,7 +213,7 @@ export function CandlestickChart({
           const yTop = toY(Math.max(c.open, c.close));
           const yBottom = toY(Math.min(c.open, c.close));
           const bodyHeight = Math.max(2, yBottom - yTop);
-          const candleWidth = Math.max(4, stepX * 0.56);
+          const candleWidth = Math.max(4.5, stepX * 0.58);
 
           return (
             <g key={c.timestamp + "-" + i}>
@@ -212,7 +223,7 @@ export function CandlestickChart({
                 x2={x}
                 y2={yLow}
                 stroke={color}
-                strokeWidth="1.3"
+                strokeWidth="1.4"
               />
               <rect
                 x={x - candleWidth / 2}
@@ -234,21 +245,21 @@ export function CandlestickChart({
           y2={lastY}
           stroke="#10b981"
           strokeDasharray="2 2"
-          strokeOpacity="0.8"
+          strokeOpacity="0.85"
         />
         <rect
           x={plotWidth + 2}
-          y={lastY - 9}
+          y={lastY - 9.5}
           width={rightAxisWidth - 4}
-          height={18}
+          height={19}
           rx={4}
           fill="#10b981"
         />
         <text
-          x={plotWidth + 6}
+          x={plotWidth + 5}
           y={lastY + 3.5}
           fill="#022c22"
-          fontSize="9.5"
+          fontSize="10"
           fontWeight="bold"
           fontFamily="monospace"
         >

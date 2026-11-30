@@ -20,6 +20,9 @@ import {
   TrendingUp,
   Award,
   Search,
+  Smartphone,
+  Monitor,
+  History,
 } from "lucide-react";
 
 interface AdminUserItem {
@@ -65,11 +68,22 @@ interface AdminTradeItem {
   openedAt: string;
 }
 
+interface AccessLogItem {
+  id: string;
+  userName: string;
+  userEmail: string;
+  eventType: string;
+  ipAddress: string | null;
+  deviceType: string;
+  createdAt: string;
+}
+
 interface AdminOverviewResponse {
   summary: {
     totalUsers: number;
     activeBots: number;
     suspendedUsers: number;
+    activeSessionsCount?: number;
     totalTrades: number;
     openTrades: number;
     totalVolumeUsd: number;
@@ -78,6 +92,7 @@ interface AdminOverviewResponse {
   };
   users: AdminUserItem[];
   recentTrades: AdminTradeItem[];
+  accessLogs?: AccessLogItem[];
 }
 
 export function AdminDashboard({
@@ -144,9 +159,9 @@ export function AdminDashboard({
 
   if (!data) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#070b14] text-slate-300 gap-3">
-        <RefreshCw className="w-5 h-5 animate-spin text-amber-400" />
-        <span>Cargando Panel de Administrador...</span>
+      <div className="min-h-[100dvh] flex items-center justify-center bg-[#070b14] text-slate-300 gap-3 px-4">
+        <RefreshCw className="w-5 h-5 animate-spin text-amber-400 shrink-0" />
+        <span className="text-sm">Cargando Panel de Administrador...</span>
       </div>
     );
   }
@@ -157,60 +172,60 @@ export function AdminDashboard({
       u.name.toLowerCase().includes(search.toLowerCase())
   );
 
+  const accessLogs = data.accessLogs || [];
+
   return (
-    <div className="min-h-screen bg-[#070b14] text-slate-100 pb-16">
+    <div className="min-h-[100dvh] bg-[#070b14] text-slate-100 pb-16">
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-[#070b14]/90 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center">
-              <Shield className="w-5 h-5 text-amber-400" />
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center justify-center shrink-0">
+              <Shield className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400" />
             </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="font-bold tracking-tight">
-                  Panel Administrador{" "}
-                  <span className="text-amber-400">BOT-IQ</span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 sm:gap-2">
+                <span className="font-bold text-sm sm:text-base tracking-tight truncate">
+                  Admin <span className="text-amber-400">BOT-IQ</span>
                 </span>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300">
+                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 shrink-0">
                   {admin.isSuperAdmin ? "SUPER ADMIN" : "ADMIN"}
                 </span>
               </div>
-              <p className="text-xs text-slate-400 hidden sm:block">
-                Administrador activo: {admin.email}
-              </p>
+              <p className="text-[11px] text-slate-400 truncate">{admin.email}</p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               onClick={() =>
                 runAdminAction(
                   { action: "stop_all_bots" },
-                  "Parada global ejecutada: todos los bots están detenidos."
+                  "Parada global ejecutada: todos los bots detenidos."
                 )
               }
               disabled={busy || data.summary.activeBots === 0}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 disabled:opacity-40 border border-red-500/40 text-red-300 text-xs font-bold transition"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 disabled:opacity-40 border border-red-500/40 text-red-300 text-xs font-bold transition"
             >
-              <OctagonAlert className="w-4 h-4" />
-              Parada Global ({data.summary.activeBots})
+              <OctagonAlert className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Parada Global</span>
+              <span>({data.summary.activeBots})</span>
             </button>
 
             <Link
               href="/dashboard"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 transition"
             >
-              <ArrowLeft className="w-4 h-4" />
-              Mi Trading
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span className="hidden sm:inline">Mi Trading</span>
             </Link>
           </div>
         </div>
       </header>
 
       {toast && (
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 mt-4">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 mt-3">
           <div
-            className={`p-3.5 rounded-xl border flex items-center gap-2.5 text-sm ${
+            className={`p-3 rounded-xl border flex items-center gap-2.5 text-xs sm:text-sm ${
               toast.type === "ok"
                 ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
                 : "bg-red-500/10 border-red-500/30 text-red-300"
@@ -222,95 +237,91 @@ export function AdminDashboard({
         </div>
       )}
 
-      <main className="max-w-7xl mx-auto px-4 sm:px-6 mt-6 space-y-6">
-        {/* Global KPI Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>USUARIOS REGISTRADOS</span>
-              <Users className="w-4 h-4 text-amber-400" />
+      <main className="max-w-7xl mx-auto px-3.5 sm:px-6 mt-4 sm:mt-6 space-y-5 sm:space-y-6">
+        {/* Global KPI Cards (2x2 on mobile, 4 on desktop) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
+              <span>USUARIOS</span>
+              <Users className="w-4 h-4 text-amber-400 shrink-0" />
             </div>
-            <div className="text-2xl font-extrabold font-mono">
+            <div className="text-lg sm:text-2xl font-extrabold font-mono">
               {data.summary.totalUsers}
             </div>
-            <p className="text-xs text-slate-400 mt-2">
-              Bots encendidos:{" "}
+            <p className="text-[10px] sm:text-xs text-slate-400 mt-2 truncate">
+              Bots:{" "}
               <strong className="text-emerald-400">
                 {data.summary.activeBots}
               </strong>{" "}
-              | Suspendidos:{" "}
-              <strong className="text-red-400">
-                {data.summary.suspendedUsers}
+              · Sesiones:{" "}
+              <strong className="text-cyan-300">
+                {data.summary.activeSessionsCount ?? 0}
               </strong>
             </p>
           </div>
 
-          <div className="p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>OPERACIONES GLOBALES</span>
-              <Activity className="w-4 h-4 text-cyan-400" />
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
+              <span>OPERACIONES</span>
+              <Activity className="w-4 h-4 text-cyan-400 shrink-0" />
             </div>
-            <div className="text-2xl font-extrabold font-mono">
+            <div className="text-lg sm:text-2xl font-extrabold font-mono">
               {data.summary.totalTrades}
             </div>
-            <p className="text-xs text-slate-400 mt-2">
-              Volumen operado:{" "}
+            <p className="text-[10px] sm:text-xs text-slate-400 mt-2 truncate">
+              Vol:{" "}
               <strong className="text-slate-200">
-                {data.summary.totalVolumeUsd.toLocaleString("en-US", {
-                  minimumFractionDigits: 2,
-                })}{" "}
-                USD
+                {data.summary.totalVolumeUsd.toFixed(0)} USD
               </strong>
             </p>
           </div>
 
-          <div className="p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>WIN RATE PLATAFORMA</span>
-              <Award className="w-4 h-4 text-emerald-400" />
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
+              <span>WIN RATE GLOBAL</span>
+              <Award className="w-4 h-4 text-emerald-400 shrink-0" />
             </div>
-            <div className="text-2xl font-extrabold font-mono">
+            <div className="text-lg sm:text-2xl font-extrabold font-mono">
               {data.summary.globalWinRate.toFixed(1)}%
             </div>
-            <p className="text-xs text-slate-400 mt-2">
-              Órdenes abiertas ahora:{" "}
+            <p className="text-[10px] sm:text-xs text-slate-400 mt-2 truncate">
+              Abiertas:{" "}
               <strong className="text-amber-300">
                 {data.summary.openTrades}
               </strong>
             </p>
           </div>
 
-          <div className="p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-1">
-              <span>PNL NETO ACUMULADO</span>
-              <TrendingUp className="w-4 h-4 text-emerald-400" />
+          <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+            <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
+              <span>PNL CONSOLIDADO</span>
+              <TrendingUp className="w-4 h-4 text-emerald-400 shrink-0" />
             </div>
             <div
-              className={`text-2xl font-extrabold font-mono ${
+              className={`text-lg sm:text-2xl font-extrabold font-mono truncate ${
                 data.summary.globalNetPnl >= 0
                   ? "text-emerald-400"
                   : "text-red-400"
               }`}
             >
               {data.summary.globalNetPnl >= 0 ? "+" : ""}
-              {data.summary.globalNetPnl.toFixed(2)} USD
+              {data.summary.globalNetPnl.toFixed(2)}
             </div>
-            <p className="text-xs text-slate-400 mt-2">
-              Consolidado de cuentas activas
+            <p className="text-[10px] sm:text-xs text-slate-400 mt-2">
+              Total en USD
             </p>
           </div>
         </div>
 
-        {/* Users Management Table */}
+        {/* Users Management Section */}
         <div className="rounded-2xl bg-[#0f1626] border border-slate-800 overflow-hidden">
-          <div className="p-5 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="p-4 sm:p-5 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <h2 className="font-bold text-base">
-                Control de Cuentas, Permisos y Bots por Usuario
+              <h2 className="font-bold text-sm sm:text-base">
+                Cuentas Registradas y Control de Bots
               </h2>
               <p className="text-xs text-slate-400">
-                Administra saldos Demo, detén bots individuales, suspende accesos
-                o asigna permisos.
+                Gestiona saldos Demo, detén bots o administra accesos.
               </p>
             </div>
 
@@ -320,17 +331,177 @@ export function AdminDashboard({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar por nombre o correo..."
-                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-xs focus:border-amber-400 focus:outline-none"
+                placeholder="Buscar usuario o correo..."
+                className="w-full pl-9 pr-3 py-2.5 sm:py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs focus:border-amber-400 focus:outline-none"
               />
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          {/* Mobile Cards for Users */}
+          <div className="md:hidden divide-y divide-slate-800/80">
+            {filteredUsers.map((u) => (
+              <div key={u.id} className="p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-bold text-sm text-slate-100 truncate">
+                      {u.name}
+                    </div>
+                    <div className="text-xs font-mono text-slate-400 truncate">
+                      {u.email}
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded font-bold text-[10px] uppercase shrink-0 ${
+                      u.isSuperAdmin
+                        ? "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                        : u.role === "admin"
+                          ? "bg-indigo-500/20 text-indigo-300"
+                          : "bg-slate-800 text-slate-300"
+                    }`}
+                  >
+                    {u.isSuperAdmin ? "SUPER ADMIN" : u.role}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 text-xs bg-[#070b14] p-2.5 rounded-xl border border-slate-800/80">
+                  <div>
+                    <span className="text-slate-500 block text-[10px]">
+                      BALANCE
+                    </span>
+                    <span className="font-mono font-bold text-slate-200">
+                      {u.bot
+                        ? `${u.bot.currentBalance.toLocaleString("en-US")} USD`
+                        : "Sin iniciar"}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block text-[10px]">
+                      TRADES / PNL
+                    </span>
+                    <span
+                      className={`font-mono font-bold ${
+                        u.stats.netPnl >= 0 ? "text-emerald-400" : "text-red-400"
+                      }`}
+                    >
+                      {u.stats.tradeCount} ({u.stats.netPnl >= 0 ? "+" : ""}
+                      {u.stats.netPnl.toFixed(1)})
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-slate-400">
+                    Alta:{" "}
+                    {new Date(u.createdAt).toLocaleDateString("es-CO", {
+                      day: "2-digit",
+                      month: "short",
+                    })}
+                  </span>
+
+                  <div className="flex items-center gap-1.5">
+                    {u.bot && (
+                      <>
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            runAdminAction(
+                              {
+                                action: "toggle_user_bot",
+                                targetUserId: u.id,
+                                isRunning: !u.bot?.isRunning,
+                              },
+                              `Bot actualizado para ${u.email}.`
+                            )
+                          }
+                          className="p-2 rounded-lg bg-slate-800 text-slate-200"
+                        >
+                          {u.bot.isRunning ? (
+                            <Square className="w-4 h-4 text-red-400" />
+                          ) : (
+                            <Play className="w-4 h-4 text-emerald-400" />
+                          )}
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            runAdminAction(
+                              {
+                                action: "set_user_balance",
+                                targetUserId: u.id,
+                                amount: 10000,
+                              },
+                              `Saldo Demo restablecido a 10,000 USD.`
+                            )
+                          }
+                          className="p-2 rounded-lg bg-slate-800 text-cyan-300"
+                        >
+                          <DollarSign className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
+                    {!u.isSuperAdmin && (
+                      <>
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            runAdminAction(
+                              {
+                                action: "toggle_admin_role",
+                                targetUserId: u.id,
+                              },
+                              `Rol cambiado para ${u.email}.`
+                            )
+                          }
+                          className="p-2 rounded-lg bg-slate-800 text-amber-300"
+                        >
+                          <Crown className="w-4 h-4" />
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            runAdminAction(
+                              {
+                                action: "toggle_suspend",
+                                targetUserId: u.id,
+                                isSuspended: !u.isSuspended,
+                              },
+                              `Estado de suspensión cambiado.`
+                            )
+                          }
+                          className="p-2 rounded-lg bg-slate-800 text-orange-300"
+                        >
+                          <Ban className="w-4 h-4" />
+                        </button>
+                        <button
+                          disabled={busy}
+                          onClick={() => {
+                            if (
+                              window.confirm(`¿Eliminar cuenta ${u.email}?`)
+                            ) {
+                              runAdminAction(
+                                { action: "delete_user", targetUserId: u.id },
+                                `Cuenta eliminada.`
+                              );
+                            }
+                          }}
+                          className="p-2 rounded-lg bg-red-500/15 text-red-400"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Desktop Table for Users */}
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-[#070b14] text-slate-400 uppercase tracking-wider">
                 <tr>
-                  <th className="py-3 px-4">Usuario</th>
+                  <th className="py-3 px-4">Usuario / Registro</th>
                   <th className="py-3 px-4">Rol / Estado</th>
                   <th className="py-3 px-4">Modo / Estrategia</th>
                   <th className="py-3 px-4">Balance</th>
@@ -434,8 +605,8 @@ export function AdminDashboard({
                               disabled={busy}
                               title={
                                 u.bot.isRunning
-                                  ? "Detener bot del usuario"
-                                  : "Iniciar bot del usuario"
+                                  ? "Detener bot"
+                                  : "Iniciar bot"
                               }
                               onClick={() =>
                                 runAdminAction(
@@ -458,7 +629,7 @@ export function AdminDashboard({
 
                             <button
                               disabled={busy}
-                              title="Recargar saldo Demo a 10,000 USD"
+                              title="Recargar Demo a 10,000 USD"
                               onClick={() =>
                                 runAdminAction(
                                   {
@@ -466,7 +637,7 @@ export function AdminDashboard({
                                     targetUserId: u.id,
                                     amount: 10000,
                                   },
-                                  `Saldo Demo restablecido a 10,000 USD para ${u.email}.`
+                                  `Saldo Demo restablecido a 10,000 USD.`
                                 )
                               }
                               className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 transition"
@@ -497,11 +668,7 @@ export function AdminDashboard({
 
                             <button
                               disabled={busy}
-                              title={
-                                u.isSuspended
-                                  ? "Reactivar cuenta"
-                                  : "Suspender cuenta"
-                              }
+                              title="Suspender / Reactivar"
                               onClick={() =>
                                 runAdminAction(
                                   {
@@ -509,9 +676,7 @@ export function AdminDashboard({
                                     targetUserId: u.id,
                                     isSuspended: !u.isSuspended,
                                   },
-                                  u.isSuspended
-                                    ? `Cuenta reactivada: ${u.email}`
-                                    : `Cuenta suspendida: ${u.email}`
+                                  `Estado de suspensión actualizado.`
                                 )
                               }
                               className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-orange-300 transition"
@@ -533,7 +698,7 @@ export function AdminDashboard({
                                       action: "delete_user",
                                       targetUserId: u.id,
                                     },
-                                    `Usuario ${u.email} eliminado.`
+                                    `Usuario eliminado.`
                                   );
                                 }
                               }}
@@ -552,111 +717,210 @@ export function AdminDashboard({
           </div>
         </div>
 
-        {/* Global Audit Log of Recent Operations */}
+        {/* Access Audit Log (Bitácora Permanente de Ingresos a la Plataforma) */}
         <div className="rounded-2xl bg-[#0f1626] border border-slate-800 overflow-hidden">
-          <div className="px-6 py-4 border-b border-slate-800 flex items-center justify-between">
-            <h2 className="font-bold text-base">
-              Auditoría Global de Operaciones (Todos los Usuarios)
-            </h2>
-            <span className="text-xs text-slate-400">
-              Últimas {data.recentTrades.length} órdenes en plataforma
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <History className="w-4 h-4 text-amber-400 shrink-0" />
+              <h2 className="font-bold text-sm sm:text-base">
+                Bitácora de Ingresos y Registros en Plataforma
+              </h2>
+            </div>
+            <span className="text-[11px] sm:text-xs text-slate-400">
+              {accessLogs.length} eventos
             </span>
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="bg-[#070b14] text-slate-400 uppercase tracking-wider">
-                <tr>
-                  <th className="py-3 px-4">Hora</th>
-                  <th className="py-3 px-4">Usuario</th>
-                  <th className="py-3 px-4">Activo</th>
-                  <th className="py-3 px-4">Mercado</th>
-                  <th className="py-3 px-4">Dirección</th>
-                  <th className="py-3 px-4">Estrategia</th>
-                  <th className="py-3 px-4">Monto</th>
-                  <th className="py-3 px-4">Estado</th>
-                  <th className="py-3 px-4 text-right">PnL</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800/80 font-mono">
-                {data.recentTrades.length === 0 ? (
-                  <tr>
-                    <td
-                      colSpan={9}
-                      className="py-8 text-center text-slate-500 font-sans"
+          {accessLogs.length === 0 ? (
+            <div className="py-8 px-4 text-center text-slate-500 text-xs sm:text-sm">
+              Los próximos inicios de sesión y registros quedarán grabados aquí
+              con fecha, correo, IP y dispositivo.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/80 max-h-80 overflow-y-auto">
+              {accessLogs.map((log) => (
+                <div
+                  key={log.id}
+                  className="px-4 sm:px-6 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`px-2 py-0.5 rounded font-bold text-[10px] shrink-0 ${
+                        log.eventType === "SIGN_UP"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : "bg-cyan-500/20 text-cyan-300"
+                      }`}
                     >
-                      Aún no se registran operaciones en la plataforma.
-                    </td>
-                  </tr>
-                ) : (
-                  data.recentTrades.map((t) => (
-                    <tr key={t.id} className="hover:bg-slate-800/30">
-                      <td className="py-3 px-4 text-slate-400">
-                        {new Date(t.openedAt).toLocaleTimeString("es-CO")}
-                      </td>
-                      <td className="py-3 px-4 font-sans">
-                        <div className="text-slate-200 font-medium">
-                          {t.userName}
-                        </div>
-                        <div className="text-[11px] text-slate-500">
-                          {t.userEmail}
-                        </div>
-                      </td>
-                      <td className="py-3 px-4 font-bold text-slate-200">
-                        {t.asset}
-                      </td>
-                      <td className="py-3 px-4 uppercase text-slate-400">
-                        {t.marketType}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded font-bold ${
-                            t.direction === "CALL" || t.direction === "BUY"
-                              ? "bg-emerald-500/15 text-emerald-400"
-                              : "bg-red-500/15 text-red-400"
-                          }`}
-                        >
-                          {t.direction}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 font-sans text-slate-300">
-                        {t.strategy}
-                      </td>
-                      <td className="py-3 px-4">
-                        {t.stakeAmount.toFixed(2)} USD
-                      </td>
-                      <td className="py-3 px-4">
-                        <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-bold ${
-                            t.status === "WIN"
-                              ? "bg-emerald-500/20 text-emerald-300"
-                              : t.status === "LOSS"
-                                ? "bg-red-500/20 text-red-300"
-                                : "bg-amber-500/20 text-amber-300"
-                          }`}
-                        >
-                          {t.status}
-                        </span>
-                      </td>
-                      <td
-                        className={`py-3 px-4 text-right font-bold ${
-                          t.profit > 0
-                            ? "text-emerald-400"
-                            : t.profit < 0
-                              ? "text-red-400"
-                              : "text-slate-400"
+                      {log.eventType === "SIGN_UP" ? "NUEVO REGISTRO" : "INGRESO"}
+                    </span>
+                    <span className="font-semibold text-slate-200 truncate">
+                      {log.userName}
+                    </span>
+                    <span className="font-mono text-slate-400 truncate">
+                      ({log.userEmail})
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-3 text-[11px] text-slate-400 font-mono pl-1 sm:pl-0">
+                    <span className="inline-flex items-center gap-1 text-slate-300 font-sans">
+                      {log.deviceType === "Móvil" ? (
+                        <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Monitor className="w-3.5 h-3.5 text-cyan-400" />
+                      )}
+                      {log.deviceType}
+                    </span>
+                    <span>{log.ipAddress || "IP"}</span>
+                    <span>
+                      {new Date(log.createdAt).toLocaleString("es-CO", {
+                        day: "2-digit",
+                        month: "short",
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Global Audit Log of Recent Trades */}
+        <div className="rounded-2xl bg-[#0f1626] border border-slate-800 overflow-hidden">
+          <div className="px-4 sm:px-6 py-4 border-b border-slate-800 flex items-center justify-between gap-2">
+            <h2 className="font-bold text-sm sm:text-base">
+              Auditoría Global de Operaciones
+            </h2>
+            <span className="text-[11px] sm:text-xs text-slate-400">
+              Últimas {data.recentTrades.length}
+            </span>
+          </div>
+
+          {data.recentTrades.length === 0 ? (
+            <div className="py-8 text-center text-slate-500 text-xs sm:text-sm">
+              Aún no se registran operaciones en la plataforma.
+            </div>
+          ) : (
+            <>
+              {/* Mobile Cards */}
+              <div className="md:hidden divide-y divide-slate-800/80">
+                {data.recentTrades.map((t) => (
+                  <div key={t.id} className="p-4 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold font-mono text-slate-100">
+                        {t.asset} · {t.direction}
+                      </span>
+                      <span
+                        className={`font-mono font-bold ${
+                          t.status === "OPEN"
+                            ? "text-amber-300"
+                            : t.profit >= 0
+                              ? "text-emerald-400"
+                              : "text-red-400"
                         }`}
                       >
                         {t.status === "OPEN"
-                          ? "En curso"
+                          ? "EN CURSO"
                           : `${t.profit >= 0 ? "+" : ""}${t.profit.toFixed(2)} USD`}
-                      </td>
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span className="truncate">{t.userEmail}</span>
+                      <span className="font-mono">
+                        {t.stakeAmount.toFixed(2)} USD
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#070b14] text-slate-400 uppercase tracking-wider">
+                    <tr>
+                      <th className="py-3 px-4">Hora</th>
+                      <th className="py-3 px-4">Usuario</th>
+                      <th className="py-3 px-4">Activo</th>
+                      <th className="py-3 px-4">Mercado</th>
+                      <th className="py-3 px-4">Dirección</th>
+                      <th className="py-3 px-4">Estrategia</th>
+                      <th className="py-3 px-4">Monto</th>
+                      <th className="py-3 px-4">Estado</th>
+                      <th className="py-3 px-4 text-right">PnL</th>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/80 font-mono">
+                    {data.recentTrades.map((t) => (
+                      <tr key={t.id} className="hover:bg-slate-800/30">
+                        <td className="py-3 px-4 text-slate-400">
+                          {new Date(t.openedAt).toLocaleTimeString("es-CO")}
+                        </td>
+                        <td className="py-3 px-4 font-sans">
+                          <div className="text-slate-200 font-medium">
+                            {t.userName}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {t.userEmail}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-bold text-slate-200">
+                          {t.asset}
+                        </td>
+                        <td className="py-3 px-4 uppercase text-slate-400">
+                          {t.marketType}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold ${
+                              t.direction === "CALL" || t.direction === "BUY"
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : "bg-red-500/15 text-red-400"
+                            }`}
+                          >
+                            {t.direction}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-sans text-slate-300">
+                          {t.strategy}
+                        </td>
+                        <td className="py-3 px-4">
+                          {t.stakeAmount.toFixed(2)} USD
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold ${
+                              t.status === "WIN"
+                                ? "bg-emerald-500/20 text-emerald-300"
+                                : t.status === "LOSS"
+                                  ? "bg-red-500/20 text-red-300"
+                                  : "bg-amber-500/20 text-amber-300"
+                            }`}
+                          >
+                            {t.status}
+                          </span>
+                        </td>
+                        <td
+                          className={`py-3 px-4 text-right font-bold ${
+                            t.profit > 0
+                              ? "text-emerald-400"
+                              : t.profit < 0
+                                ? "text-red-400"
+                                : "text-slate-400"
+                          }`}
+                        >
+                          {t.status === "OPEN"
+                            ? "En curso"
+                            : `${t.profit >= 0 ? "+" : ""}${t.profit.toFixed(2)} USD`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
         </div>
       </main>
     </div>

@@ -45,6 +45,12 @@ export default function SignUpPage() {
         return;
       }
 
+      await fetch("/api/access-log", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ eventType: "SIGN_UP" }),
+      }).catch(() => {});
+
       router.push("/dashboard");
       router.refresh();
     } catch {
@@ -54,9 +60,9 @@ export default function SignUpPage() {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#070b14] px-4 py-10">
-      <div className="w-full max-w-md bg-[#0f1626] border border-slate-800 rounded-2xl p-8 shadow-2xl">
-        <div className="flex flex-col items-center text-center mb-8">
+    <div className="min-h-[100dvh] flex items-center justify-center bg-[#070b14] px-4 py-8">
+      <div className="w-full max-w-md bg-[#0f1626] border border-slate-800 rounded-2xl p-5 sm:p-8 shadow-2xl">
+        <div className="flex flex-col items-center text-center mb-6 sm:mb-8">
           <Link href="/" className="flex items-center gap-2.5 mb-3">
             <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/40 flex items-center justify-center">
               <Activity className="w-5 h-5 text-emerald-400" />
@@ -65,14 +71,14 @@ export default function SignUpPage() {
               BOT-IQ <span className="text-emerald-400">Pro</span>
             </span>
           </Link>
-          <h1 className="text-2xl font-bold">Crear Cuenta</h1>
-          <p className="text-sm text-slate-400 mt-1">
+          <h1 className="text-xl sm:text-2xl font-bold">Crear Cuenta</h1>
+          <p className="text-xs sm:text-sm text-slate-400 mt-1">
             Configura tu cuenta privada para controlar el bot y tu cuenta Demo
           </p>
         </div>
 
         {error && (
-          <div className="mb-5 p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 flex items-start gap-2.5 text-sm text-red-300">
+          <div className="mb-5 p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 flex items-start gap-2.5 text-xs sm:text-sm text-red-300">
             <AlertCircle className="w-4 h-4 mt-0.5 shrink-0 text-red-400" />
             <span>{error}</span>
           </div>
@@ -88,10 +94,11 @@ export default function SignUpPage() {
               <input
                 type="text"
                 required
+                autoComplete="name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Ej. Leonardo Trader"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-sm"
+                className="w-full pl-10 pr-4 py-3 sm:py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-base sm:text-sm"
               />
             </div>
           </div>
@@ -105,10 +112,11 @@ export default function SignUpPage() {
               <input
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="tu@correo.com"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-sm"
+                className="w-full pl-10 pr-4 py-3 sm:py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-base sm:text-sm"
               />
             </div>
           </div>
@@ -123,10 +131,11 @@ export default function SignUpPage() {
                 type="password"
                 required
                 minLength={8}
+                autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-sm"
+                className="w-full pl-10 pr-4 py-3 sm:py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-base sm:text-sm"
               />
             </div>
           </div>
@@ -141,10 +150,11 @@ export default function SignUpPage() {
                 type="password"
                 required
                 minLength={8}
+                autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-sm"
+                className="w-full pl-10 pr-4 py-3 sm:py-2.5 rounded-xl bg-[#070b14] border border-slate-700 focus:border-emerald-500 focus:outline-none text-base sm:text-sm"
               />
             </div>
           </div>
@@ -152,7 +162,7 @@ export default function SignUpPage() {
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition mt-2"
+            className="w-full py-3.5 sm:py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 transition mt-2"
           >
             {loading ? (
               <>
@@ -165,7 +175,7 @@ export default function SignUpPage() {
           </button>
         </form>
 
-        <p className="text-center text-sm text-slate-400 mt-6">
+        <p className="text-center text-xs sm:text-sm text-slate-400 mt-6">
           ¿Ya tienes una cuenta?{" "}
           <Link
             href="/sign-in"

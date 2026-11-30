@@ -8,6 +8,14 @@ import { botConfig, tradeLog } from "@/db/schema";
 import { evaluateRisk } from "@/lib/risk";
 import { analyzeCandles, generateDemoCandles } from "@/lib/indicators";
 
+function computeSimulatedMood(rsi: number, pair: string): number {
+  const hash = pair.split("").reduce((a, c) => a + c.charCodeAt(0), 0);
+  const offset = (hash % 11) - 5;
+  // Blend momentum & crowd sentiment (22% - 84%)
+  const raw = 50 + (50 - rsi) * 0.45 + offset;
+  return Math.max(22, Math.min(84, Math.round(raw)));
+}
+
 export async function getOrCreateBotConfig(userId: string) {
   const db = getDb();
   const existing = await db
@@ -17,12 +25,22 @@ export async function getOrCreateBotConfig(userId: string) {
     .limit(1);
 
   if (existing.length > 0) {
-    return existing[0];
+    const row = existing[0];
+    if (!row.webhookToken) {
+      const token = `wh_${crypto.randomBytes(16).toString("hex")}`;
+      await db
+        .update(botConfig)
+        .set({ webhookToken: token })
+        .where(eq(botConfig.id, row.id));
+      row.webhookToken = token;
+    }
+    return row;
   }
 
   const newConfig = {
     id: crypto.randomUUID(),
     userId,
+    iqAuthMethod: "PASSWORD",
     accountType: "PRACTICE",
     executionMode: "CLOUD_DEMO",
     isRunning: false,
@@ -32,6 +50,10 @@ export async function getOrCreateBotConfig(userId: string) {
     timeframeSeconds: 60,
     expirationMinutes: 1,
     minPayout: 80,
+    useTradersMood: true,
+    minMoodPct: 55,
+    candleSyncMode: true,
+    webhookToken: `wh_${crypto.randomBytes(16).toString("hex")}`,
     strategy: "bollinger_rsi",
     strategyParams: {
       bbPeriod: 20,
@@ -56,7 +78,8 @@ export async function getOrCreateBotConfig(userId: string) {
     consecutiveWins: 0,
     lastWinProfit: 0,
     workerStatus: "offline",
-    workerMessage: "Modo Demo listo (10,000 USD virtuales). Activa el bot cuando quieras.",
+    workerMessage:
+      "Modo Demo listo (10,000 USD virtuales). Activa el bot cuando quieras.",
   };
 
   await db.insert(botConfig).values(newConfig);
@@ -115,7 +138,10 @@ export async function GET(request: NextRequest) {
     cfg.activePairs?.[0] ||
     "EURUSD";
   const displayPair =
-    cfg.preferOtc && !selectedPair.endsWith("-OTC") && !selectedPair.startsWith("BTC")
+    cfg.preferOtc &&
+    !selectedPair.endsWith("-OTC") &&
+    !selectedPair.startsWith("BTC") &&
+    !selectedPair.startsWith("ETH")
       ? `${selectedPair}-OTC`
       : selectedPair;
 
@@ -125,19 +151,46 @@ export async function GET(request: NextRequest) {
     cfg.timeframeSeconds || 60,
     false
   );
-  const analysis = analyzeCandles(
-    candles,
-    cfg.strategy,
-    cfg.strategyParams
+  const analysis = analyzeCandles(candles, cfg.strategy, cfg.strategyParams);
+  const tradersMoodCallPct = computeSimulatedMood(
+    analysis.indicators.rsi ?? 50,
+    displayPair
   );
 
-  // Strip encrypted password before returning to browser
-  const { iqPasswordEncrypted, ...safeConfig } = cfg;
+  // Build Multi-Asset Market Radar (Payouts + Traders Mood + RSI)
+  const radarPairs = ["EURUSD", "GBPUSD", "USDJPY", "EURJPY", "BTCUSD", "XAUUSD"];
+  const radar = radarPairs.map((basePair, idx) => {
+    const fullPair =
+      cfg.preferOtc && !basePair.startsWith("BTC")
+        ? `${basePair}-OTC`
+        : basePair;
+    const c =
+      basePair === selectedPair.replace("-OTC", "")
+        ? candles
+        : generateDemoCandles(fullPair, 35, cfg.timeframeSeconds || 60, false);
+    const a = analyzeCandles(c, cfg.strategy, cfg.strategyParams);
+    const rsiVal = a.indicators.rsi ?? 50;
+    const moodCall = computeSimulatedMood(rsiVal, fullPair);
+    const payout = 84 + ((idx * 3 + Math.floor(Date.now() / 60000)) % 9);
+
+    return {
+      basePair,
+      pair: fullPair,
+      payoutPct: payout,
+      rsi: rsiVal,
+      moodCallPct: moodCall,
+      signal: a.signal,
+    };
+  });
+
+  // Never send encrypted secrets to browser
+  const { iqPasswordEncrypted, iqSsidEncrypted, ...safeConfig } = cfg;
 
   return NextResponse.json({
     config: {
       ...safeConfig,
       hasIqPassword: Boolean(iqPasswordEncrypted),
+      hasIqSsid: Boolean(iqSsidEncrypted),
     },
     stats: {
       totalTrades: closedTrades.length,
@@ -152,6 +205,8 @@ export async function GET(request: NextRequest) {
       pair: displayPair,
       candles,
       analysis,
+      tradersMoodCallPct,
+      radar,
     },
     trades,
   });

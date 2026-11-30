@@ -26,11 +26,12 @@ export interface IndicatorsSnapshot {
   bbLower?: number;
   emaFast?: number;
   emaSlow?: number;
+  tradersMoodCallPct?: number;
   reason?: string;
 }
 
 // ==========================================
-// Better Auth Core Tables
+// Better Auth Core Tables + Admin RBAC
 // ==========================================
 
 export const user = pgTable("user", {
@@ -86,7 +87,7 @@ export const verification = pgTable("verification", {
 });
 
 // ==========================================
-// IQ Option Trading Bot Tables
+// IQ Option Trading Bot Configuration
 // ==========================================
 
 export const botConfig = pgTable("bot_config", {
@@ -96,9 +97,12 @@ export const botConfig = pgTable("bot_config", {
     .unique()
     .references(() => user.id, { onDelete: "cascade" }),
 
-  // IQ Option Credentials (password encrypted with AES-256-GCM)
+  // IQ Option Credentials & Session Auth (Password, SSID Token & 2FA)
+  iqAuthMethod: text("iq_auth_method").notNull().default("PASSWORD"), // PASSWORD | SSID
   iqEmail: text("iq_email"),
   iqPasswordEncrypted: text("iq_password_encrypted"),
+  iqSsidEncrypted: text("iq_ssid_encrypted"),
+  iqTwoFactorCode: text("iq_two_factor_code"),
   accountType: text("account_type").notNull().default("PRACTICE"), // PRACTICE | REAL
   executionMode: text("execution_mode").notNull().default("CLOUD_DEMO"), // CLOUD_DEMO | IQ_WORKER
   isRunning: boolean("is_running").notNull().default(false),
@@ -117,6 +121,12 @@ export const botConfig = pgTable("bot_config", {
   expirationMinutes: integer("expiration_minutes").notNull().default(1),
   minPayout: integer("min_payout").notNull().default(80),
 
+  // Pro Execution Features (Traders Mood, Non-Repainting Candle Sync, Webhook)
+  useTradersMood: boolean("use_traders_mood").notNull().default(true),
+  minMoodPct: integer("min_mood_pct").notNull().default(55),
+  candleSyncMode: boolean("candle_sync_mode").notNull().default(true),
+  webhookToken: text("webhook_token"),
+
   // Strategy Configuration
   strategy: text("strategy").notNull().default("bollinger_rsi"), // bollinger_rsi | ema_rsi | mhi | confluence
   strategyParams: jsonb("strategy_params")
@@ -134,7 +144,7 @@ export const botConfig = pgTable("bot_config", {
 
   // Dynamic Risk Management (Acorde al monto / balance)
   sizingMode: text("sizing_mode").notNull().default("percent_balance"), // percent_balance | fixed | soros | martingale
-  riskPercent: doublePrecision("risk_percent").notNull().default(1.5), // % of current balance
+  riskPercent: doublePrecision("risk_percent").notNull().default(1.5),
   fixedAmount: doublePrecision("fixed_amount").notNull().default(2.0),
   maxMartingaleSteps: integer("max_martingale_steps").notNull().default(1),
   martingaleMultiplier: doublePrecision("martingale_multiplier")
@@ -154,7 +164,7 @@ export const botConfig = pgTable("bot_config", {
   consecutiveLosses: integer("consecutive_losses").notNull().default(0),
   consecutiveWins: integer("consecutive_wins").notNull().default(0),
   lastWinProfit: doublePrecision("last_win_profit").notNull().default(0),
-  workerStatus: text("worker_status").notNull().default("offline"), // offline | connecting | connected | paused_risk | error
+  workerStatus: text("worker_status").notNull().default("offline"),
   workerMessage: text("worker_message").default(
     "Listo en modo Demo (10,000 USD virtuales)"
   ),
@@ -168,8 +178,8 @@ export const tradeLog = pgTable("trade_log", {
     .notNull()
     .references(() => user.id, { onDelete: "cascade" }),
   externalOrderId: text("external_order_id"),
-  accountType: text("account_type").notNull().default("PRACTICE"), // PRACTICE | REAL | CLOUD_DEMO
-  marketType: text("market_type").notNull().default("binary"), // binary | digital | forex | crypto
+  accountType: text("account_type").notNull().default("PRACTICE"),
+  marketType: text("market_type").notNull().default("binary"),
   asset: text("asset").notNull(),
   direction: text("direction").notNull(), // CALL | PUT | BUY | SELL
   strategy: text("strategy").notNull(),
@@ -185,4 +195,18 @@ export const tradeLog = pgTable("trade_log", {
   indicatorsSnapshot: jsonb("indicators_snapshot").$type<IndicatorsSnapshot>(),
   openedAt: timestamp("opened_at").notNull().defaultNow(),
   closedAt: timestamp("closed_at"),
+});
+
+export const accessLog = pgTable("access_log", {
+  id: text("id").primaryKey(),
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  userName: text("user_name").notNull(),
+  userEmail: text("user_email").notNull(),
+  eventType: text("event_type").notNull().default("SIGN_IN"), // SIGN_UP | SIGN_IN
+  ipAddress: text("ip_address"),
+  userAgent: text("user_agent"),
+  deviceType: text("device_type").notNull().default("Escritorio"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
 });

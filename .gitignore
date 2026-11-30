@@ -9,8 +9,9 @@ out/
 build/
 next-env.d.ts
 
-# Vercel
+# Vercel & Neon
 .vercel/
+.neon
 
 # Environment variables & secrets (NEVER commit)
 .env
@@ -34,3 +35,4 @@ Thumbs.db
 
 .vercel
 .env*
+.neon

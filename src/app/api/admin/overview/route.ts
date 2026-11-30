@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { botConfig, tradeLog, user } from "@/db/schema";
+import { accessLog, botConfig, session as sessionTable, tradeLog, user } from "@/db/schema";
 import {
   getAuthenticatedUserWithRole,
   isSuperAdminEmail,
@@ -18,11 +18,14 @@ export async function GET() {
 
   const db = getDb();
 
-  const [allUsers, allConfigs, allTrades] = await Promise.all([
-    db.select().from(user).orderBy(desc(user.createdAt)),
-    db.select().from(botConfig),
-    db.select().from(tradeLog).orderBy(desc(tradeLog.openedAt)).limit(200),
-  ]);
+  const [allUsers, allConfigs, allTrades, recentAccess, activeSessions] =
+    await Promise.all([
+      db.select().from(user).orderBy(desc(user.createdAt)),
+      db.select().from(botConfig),
+      db.select().from(tradeLog).orderBy(desc(tradeLog.openedAt)).limit(200),
+      db.select().from(accessLog).orderBy(desc(accessLog.createdAt)).limit(60),
+      db.select().from(sessionTable).orderBy(desc(sessionTable.createdAt)).limit(100),
+    ]);
 
   const configByUser = new Map(allConfigs.map((c) => [c.userId, c]));
   const userMap = new Map(allUsers.map((u) => [u.id, u]));
@@ -105,6 +108,7 @@ export async function GET() {
       totalUsers: allUsers.length,
       activeBots: allConfigs.filter((c) => c.isRunning).length,
       suspendedUsers: allUsers.filter((u) => u.isSuspended).length,
+      activeSessionsCount: activeSessions.length,
       totalTrades: allTrades.length,
       openTrades: allTrades.filter((t) => t.status === "OPEN").length,
       totalVolumeUsd,
@@ -113,6 +117,7 @@ export async function GET() {
     },
     users: usersSummary,
     recentTrades,
+    accessLogs: recentAccess,
   });
 }
 

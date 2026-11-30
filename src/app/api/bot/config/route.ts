@@ -1,10 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
+import crypto from "node:crypto";
 import { getDb } from "@/db";
 import { botConfig, tradeLog } from "@/db/schema";
 import { encryptSecret } from "@/lib/crypto";
 import { getOrCreateBotConfig } from "../state/route";
 import { getAuthenticatedUserWithRole } from "@/lib/admin";
+
+function sanitizeSsid(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/\["ssid"\s*,\s*"([^"]+)"\]/);
+  if (match) return match[1].trim();
+  return trimmed.replace(/^["']|["']$/g, "");
+}
 
 export async function POST(request: NextRequest) {
   const authUser = await getAuthenticatedUserWithRole();
@@ -22,6 +30,16 @@ export async function POST(request: NextRequest) {
   const body = await request.json();
   const db = getDb();
   const current = await getOrCreateBotConfig(session.user.id);
+
+  // Action: Regenerate Webhook Token
+  if (body.action === "regenerate_webhook") {
+    const newToken = `wh_${crypto.randomBytes(16).toString("hex")}`;
+    await db
+      .update(botConfig)
+      .set({ webhookToken: newToken, updatedAt: new Date() })
+      .where(eq(botConfig.userId, session.user.id));
+    return NextResponse.json({ ok: true, webhookToken: newToken });
+  }
 
   // Action: Reset Demo Balance
   if (body.action === "reset_demo") {
@@ -55,18 +73,29 @@ export async function POST(request: NextRequest) {
     const nextRun =
       typeof body.isRunning === "boolean" ? body.isRunning : !current.isRunning;
 
-    if (
-      nextRun &&
-      current.executionMode === "IQ_WORKER" &&
-      (!current.iqEmail || !current.iqPasswordEncrypted)
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Guarda primero tu correo y clave de IQ Option en la pestaña 'Conexión IQ Option', o usa el Modo Simulador Demo Web.",
-        },
-        { status: 400 }
-      );
+    if (nextRun && current.executionMode === "IQ_WORKER") {
+      const method = current.iqAuthMethod || "PASSWORD";
+      if (method === "SSID" && !current.iqSsidEncrypted) {
+        return NextResponse.json(
+          {
+            error:
+              "Guarda primero tu Token SSID en la pestaña 'IQ Option', o cambia a Simulador Demo en Nube.",
+          },
+          { status: 400 }
+        );
+      }
+      if (
+        method === "PASSWORD" &&
+        (!current.iqEmail || !current.iqPasswordEncrypted)
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Guarda primero tu correo y clave de IQ Option en la pestaña 'IQ Option', o usa el Simulador Demo en Nube.",
+          },
+          { status: 400 }
+        );
+      }
     }
 
     await db
@@ -80,8 +109,8 @@ export async function POST(request: NextRequest) {
           : "offline",
         workerMessage: nextRun
           ? current.executionMode === "CLOUD_DEMO"
-            ? "Simulador Demo en vivo activo: escaneando velas e indicadores..."
-            : "Esperando conexión del Motor Python de IQ Option..."
+            ? "Simulador Demo activo: analizando velas + Traders Mood..."
+            : "Esperando conexión del Motor Python v2 de IQ Option..."
           : "Bot detenido manualmente por el usuario.",
         updatedAt: new Date(),
       })
@@ -95,11 +124,20 @@ export async function POST(request: NextRequest) {
     updatedAt: new Date(),
   };
 
+  if (body.iqAuthMethod === "PASSWORD" || body.iqAuthMethod === "SSID") {
+    updates.iqAuthMethod = body.iqAuthMethod;
+  }
   if (typeof body.iqEmail === "string") {
     updates.iqEmail = body.iqEmail.trim();
   }
   if (typeof body.iqPassword === "string" && body.iqPassword.trim().length > 0) {
     updates.iqPasswordEncrypted = encryptSecret(body.iqPassword.trim());
+  }
+  if (typeof body.iqSsid === "string" && body.iqSsid.trim().length > 0) {
+    updates.iqSsidEncrypted = encryptSecret(sanitizeSsid(body.iqSsid));
+  }
+  if (typeof body.iqTwoFactorCode === "string") {
+    updates.iqTwoFactorCode = body.iqTwoFactorCode.trim() || null;
   }
   if (body.accountType === "PRACTICE" || body.accountType === "REAL") {
     updates.accountType = body.accountType;
@@ -118,6 +156,15 @@ export async function POST(request: NextRequest) {
   }
   if (typeof body.preferOtc === "boolean") {
     updates.preferOtc = body.preferOtc;
+  }
+  if (typeof body.useTradersMood === "boolean") {
+    updates.useTradersMood = body.useTradersMood;
+  }
+  if (typeof body.minMoodPct === "number") {
+    updates.minMoodPct = Math.max(50, Math.min(90, body.minMoodPct));
+  }
+  if (typeof body.candleSyncMode === "boolean") {
+    updates.candleSyncMode = body.candleSyncMode;
   }
   if (typeof body.timeframeSeconds === "number") {
     updates.timeframeSeconds = body.timeframeSeconds;
@@ -150,7 +197,10 @@ export async function POST(request: NextRequest) {
     updates.maxMartingaleSteps = Math.max(0, Math.min(4, body.maxMartingaleSteps));
   }
   if (typeof body.martingaleMultiplier === "number") {
-    updates.martingaleMultiplier = Math.max(1.5, Math.min(3.5, body.martingaleMultiplier));
+    updates.martingaleMultiplier = Math.max(
+      1.5,
+      Math.min(3.5, body.martingaleMultiplier)
+    );
   }
   if (typeof body.sorosLevels === "number") {
     updates.sorosLevels = Math.max(1, Math.min(5, body.sorosLevels));
