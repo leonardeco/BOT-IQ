@@ -1,20 +1,20 @@
-import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { auth } from "@/lib/auth";
+import { getAuthenticatedUserWithRole } from "@/lib/admin";
 import { TradingDashboard } from "@/components/TradingDashboard";
 
 export default async function DashboardPage() {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
+  const authUser = await getAuthenticatedUserWithRole();
+  if (!authUser) {
     redirect("/sign-in");
   }
 
   return (
     <TradingDashboard
       user={{
-        id: session.user.id,
-        name: session.user.name,
-        email: session.user.email,
+        id: authUser.id,
+        name: authUser.name,
+        email: authUser.email,
+        isAdmin: authUser.isAdmin,
       }}
     />
   );

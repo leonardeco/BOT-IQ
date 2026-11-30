@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   Activity,
@@ -8,6 +9,7 @@ import {
   Square,
   RefreshCw,
   ShieldAlert,
+  Shield,
   TrendingUp,
   TrendingDown,
   Settings2,
@@ -120,7 +122,7 @@ const AVAILABLE_MARKETS = [
 export function TradingDashboard({
   user,
 }: {
-  user: { id: string; name: string; email: string };
+  user: { id: string; name: string; email: string; isAdmin?: boolean };
 }) {
   const router = useRouter();
   const [data, setData] = useState<DashboardStateResponse | null>(null);
@@ -346,6 +348,16 @@ export function TradingDashboard({
           </div>
 
           <div className="flex items-center gap-2.5">
+            {user.isAdmin && (
+              <Link
+                href="/admin"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-xs font-bold text-amber-300 transition"
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Panel Admin</span>
+              </Link>
+            )}
+
             {config.executionMode === "CLOUD_DEMO" && (
               <button
                 onClick={handleForceDemoTrade}

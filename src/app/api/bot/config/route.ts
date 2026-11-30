@@ -1,17 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
-import { headers } from "next/headers";
 import { eq } from "drizzle-orm";
-import { auth } from "@/lib/auth";
 import { getDb } from "@/db";
 import { botConfig, tradeLog } from "@/db/schema";
 import { encryptSecret } from "@/lib/crypto";
 import { getOrCreateBotConfig } from "../state/route";
+import { getAuthenticatedUserWithRole } from "@/lib/admin";
 
 export async function POST(request: NextRequest) {
-  const session = await auth.api.getSession({ headers: await headers() });
-  if (!session) {
+  const authUser = await getAuthenticatedUserWithRole();
+  if (!authUser) {
     return NextResponse.json({ error: "No autorizado" }, { status: 401 });
   }
+  if (authUser.isSuspended) {
+    return NextResponse.json(
+      { error: "Tu cuenta ha sido suspendida por el administrador." },
+      { status: 403 }
+    );
+  }
+  const session = { user: authUser };
 
   const body = await request.json();
   const db = getDb();

@@ -52,8 +52,11 @@ def process_active_users(sessions: Dict[str, IQOptionAdapter]) -> None:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT * FROM bot_config
-                WHERE is_running = true AND execution_mode = 'IQ_WORKER'
+                SELECT bc.* FROM bot_config bc
+                JOIN "user" u ON u.id = bc.user_id
+                WHERE bc.is_running = true
+                  AND bc.execution_mode = 'IQ_WORKER'
+                  AND COALESCE(u.is_suspended, false) = false
                 """
             )
             configs = cur.fetchall()

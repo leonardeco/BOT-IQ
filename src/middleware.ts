@@ -5,7 +5,10 @@ export function middleware(request: NextRequest) {
   const sessionCookie = getSessionCookie(request);
   const { pathname } = request.nextUrl;
 
-  if (pathname.startsWith("/dashboard") && !sessionCookie) {
+  if (
+    (pathname.startsWith("/dashboard") || pathname.startsWith("/admin")) &&
+    !sessionCookie
+  ) {
     return NextResponse.redirect(new URL("/sign-in", request.url));
   }
 
@@ -17,5 +20,5 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/sign-in", "/sign-up"],
+  matcher: ["/dashboard/:path*", "/admin/:path*", "/sign-in", "/sign-up"],
 };
