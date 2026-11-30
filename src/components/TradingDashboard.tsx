@@ -25,6 +25,8 @@ import {
   FlaskConical,
   Copy,
   Radio,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { CandlestickChart } from "./CandlestickChart";
@@ -179,6 +181,8 @@ export function TradingDashboard({
   const [form, setForm] = useState<BotConfigDTO | null>(null);
   const [iqPasswordInput, setIqPasswordInput] = useState("");
   const [iqSsidInput, setIqSsidInput] = useState("");
+  const [showIqPassword, setShowIqPassword] = useState(false);
+  const [showIqSsid, setShowIqSsid] = useState(false);
   const [customDemoAmount, setCustomDemoAmount] = useState("10000");
 
   const notify = (type: "ok" | "err", text: string) => {
@@ -1277,17 +1281,32 @@ export function TradingDashboard({
                           </span>
                         )}
                       </label>
-                      <input
-                        type="password"
-                        value={iqSsidInput}
-                        onChange={(e) => setIqSsidInput(e.target.value)}
-                        placeholder={
-                          config.hasIqSsid
-                            ? "•••••••• (SSID guardado, vacío para conservar)"
-                            : 'Pega tu ssid o 42["ssid","..."]'
-                        }
-                        className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
-                      />
+                      <div className="relative">
+                        <input
+                          type={showIqSsid ? "text" : "password"}
+                          value={iqSsidInput}
+                          onChange={(e) => setIqSsidInput(e.target.value)}
+                          placeholder={
+                            config.hasIqSsid
+                              ? "•••••••• (SSID guardado, vacío para conservar)"
+                              : 'Pega tu ssid o 42["ssid","..."]'
+                          }
+                          className="w-full pl-3 pr-10 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
+                        />
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => setShowIqSsid((prev) => !prev)}
+                          aria-label={showIqSsid ? "Ocultar SSID" : "Ver SSID"}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-200 transition"
+                        >
+                          {showIqSsid ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <>
@@ -1314,17 +1333,36 @@ export function TradingDashboard({
                               <span className="text-emerald-400">(✓ AES)</span>
                             )}
                           </label>
-                          <input
-                            type="password"
-                            value={iqPasswordInput}
-                            onChange={(e) => setIqPasswordInput(e.target.value)}
-                            placeholder={
-                              config.hasIqPassword
-                                ? "••••••••"
-                                : "Contraseña IQ"
-                            }
-                            className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
-                          />
+                          <div className="relative">
+                            <input
+                              type={showIqPassword ? "text" : "password"}
+                              value={iqPasswordInput}
+                              onChange={(e) =>
+                                setIqPasswordInput(e.target.value)
+                              }
+                              placeholder={
+                                config.hasIqPassword
+                                  ? "••••••••"
+                                  : "Contraseña IQ"
+                              }
+                              className="w-full pl-3 pr-9 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
+                            />
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              onClick={() => setShowIqPassword((prev) => !prev)}
+                              aria-label={
+                                showIqPassword ? "Ocultar clave" : "Ver clave"
+                              }
+                              className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-200 transition"
+                            >
+                              {showIqPassword ? (
+                                <EyeOff className="w-3.5 h-3.5" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
                         </div>
                         <div>
                           <label className="block text-[11px] text-slate-400 mb-1">

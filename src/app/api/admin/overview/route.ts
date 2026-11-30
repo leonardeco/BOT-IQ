@@ -1,11 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
 import { desc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
-import { accessLog, botConfig, session as sessionTable, tradeLog, user } from "@/db/schema";
+import {
+  accessLog,
+  botConfig,
+  session as sessionTable,
+  systemSettings,
+  tradeLog,
+  user,
+} from "@/db/schema";
 import {
   getAuthenticatedUserWithRole,
   isSuperAdminEmail,
 } from "@/lib/admin";
+import { encryptSecret } from "@/lib/crypto";
+import {
+  DEFAULT_RECOVERY_SENDER,
+  sendPasswordRecoveryOtpEmail,
+} from "@/lib/mailer";
 
 export async function GET() {
   const adminUser = await getAuthenticatedUserWithRole();
@@ -18,14 +30,17 @@ export async function GET() {
 
   const db = getDb();
 
-  const [allUsers, allConfigs, allTrades, recentAccess, activeSessions] =
+  const [allUsers, allConfigs, allTrades, recentAccess, activeSessions, sysRows] =
     await Promise.all([
       db.select().from(user).orderBy(desc(user.createdAt)),
       db.select().from(botConfig),
       db.select().from(tradeLog).orderBy(desc(tradeLog.openedAt)).limit(200),
       db.select().from(accessLog).orderBy(desc(accessLog.createdAt)).limit(60),
       db.select().from(sessionTable).orderBy(desc(sessionTable.createdAt)).limit(100),
+      db.select().from(systemSettings).where(eq(systemSettings.id, "global")).limit(1),
     ]);
+
+  const sysCfg = sysRows[0];
 
   const configByUser = new Map(allConfigs.map((c) => [c.userId, c]));
   const userMap = new Map(allUsers.map((u) => [u.id, u]));
@@ -118,6 +133,15 @@ export async function GET() {
     users: usersSummary,
     recentTrades,
     accessLogs: recentAccess,
+    smtpConfig: {
+      senderEmail:
+        sysCfg?.smtpSenderEmail ||
+        process.env.SMTP_SENDER_EMAIL ||
+        DEFAULT_RECOVERY_SENDER,
+      hasAppPassword: Boolean(
+        sysCfg?.smtpAppPasswordEncrypted || process.env.SMTP_APP_PASSWORD
+      ),
+    },
   });
 }
 
@@ -133,6 +157,64 @@ export async function POST(request: NextRequest) {
   const body = await request.json();
   const db = getDb();
   const action = body.action as string;
+
+  // Save SMTP Recovery Settings (lanxatechnology@gmail.com)
+  if (action === "save_smtp_settings") {
+    const senderEmail =
+      String(body.senderEmail || DEFAULT_RECOVERY_SENDER).trim() ||
+      DEFAULT_RECOVERY_SENDER;
+    const rawAppPw = String(body.appPassword || "").replace(/\s+/g, "");
+
+    const existing = await db
+      .select()
+      .from(systemSettings)
+      .where(eq(systemSettings.id, "global"))
+      .limit(1);
+
+    if (existing.length > 0) {
+      await db
+        .update(systemSettings)
+        .set({
+          smtpSenderEmail: senderEmail,
+          ...(rawAppPw
+            ? { smtpAppPasswordEncrypted: encryptSecret(rawAppPw) }
+            : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(systemSettings.id, "global"));
+    } else {
+      await db.insert(systemSettings).values({
+        id: "global",
+        smtpSenderEmail: senderEmail,
+        smtpAppPasswordEncrypted: rawAppPw ? encryptSecret(rawAppPw) : null,
+        updatedAt: new Date(),
+      });
+    }
+
+    return NextResponse.json({
+      ok: true,
+      message: `Configuración SMTP guardada para ${senderEmail}.`,
+    });
+  }
+
+  // Test SMTP Recovery Email
+  if (action === "test_smtp_email") {
+    const testResult = await sendPasswordRecoveryOtpEmail({
+      toEmail: adminUser.email,
+      userName: adminUser.name,
+      otpCode: "123456",
+    });
+    if (!testResult.sent) {
+      return NextResponse.json(
+        { error: testResult.error || "Fallo al enviar correo de prueba." },
+        { status: 400 }
+      );
+    }
+    return NextResponse.json({
+      ok: true,
+      message: `Correo de prueba enviado desde ${testResult.senderEmail} hacia ${adminUser.email}.`,
+    });
+  }
 
   // Global Emergency Stop
   if (action === "stop_all_bots") {

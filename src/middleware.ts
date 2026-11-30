@@ -12,7 +12,12 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(new URL("/sign-in", request.url));
   }
 
-  if ((pathname === "/sign-in" || pathname === "/sign-up") && sessionCookie) {
+  if (
+    (pathname === "/sign-in" ||
+      pathname === "/sign-up" ||
+      pathname === "/forgot-password") &&
+    sessionCookie
+  ) {
     return NextResponse.redirect(new URL("/dashboard", request.url));
   }
 
@@ -20,5 +25,11 @@ export function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/dashboard/:path*", "/admin/:path*", "/sign-in", "/sign-up"],
+  matcher: [
+    "/dashboard/:path*",
+    "/admin/:path*",
+    "/sign-in",
+    "/sign-up",
+    "/forgot-password",
+  ],
 };

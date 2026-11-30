@@ -23,6 +23,10 @@ import {
   Smartphone,
   Monitor,
   History,
+  Mail,
+  Eye,
+  EyeOff,
+  Send,
 } from "lucide-react";
 
 interface AdminUserItem {
@@ -93,6 +97,10 @@ interface AdminOverviewResponse {
   users: AdminUserItem[];
   recentTrades: AdminTradeItem[];
   accessLogs?: AccessLogItem[];
+  smtpConfig?: {
+    senderEmail: string;
+    hasAppPassword: boolean;
+  };
 }
 
 export function AdminDashboard({
@@ -104,6 +112,9 @@ export function AdminDashboard({
   const [data, setData] = useState<AdminOverviewResponse | null>(null);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
+  const [smtpSender, setSmtpSender] = useState("lanxatechnology@gmail.com");
+  const [smtpAppPw, setSmtpAppPw] = useState("");
+  const [showSmtpPw, setShowSmtpPw] = useState(false);
   const [toast, setToast] = useState<{
     type: "ok" | "err";
     text: string;
@@ -123,6 +134,9 @@ export function AdminDashboard({
       }
       const json: AdminOverviewResponse = await res.json();
       setData(json);
+      if (json.smtpConfig?.senderEmail) {
+        setSmtpSender(json.smtpConfig.senderEmail);
+      }
     } catch {
       // Ignore transient poll errors
     }
@@ -311,6 +325,127 @@ export function AdminDashboard({
               Total en USD
             </p>
           </div>
+        </div>
+
+        {/* SMTP Password Recovery Sender Configuration (lanxatechnology@gmail.com) */}
+        <div className="p-4 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800 space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Mail className="w-4 h-4 text-emerald-400 shrink-0" />
+              <div>
+                <h2 className="font-bold text-sm sm:text-base">
+                  Correo Emisor de Recuperación de Contraseñas
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Envía los códigos de 6 dígitos cuando un usuario pulsa
+                  &ldquo;¿Olvidaste tu clave?&rdquo;
+                </p>
+              </div>
+            </div>
+            <span
+              className={`text-[11px] font-bold px-2.5 py-1 rounded-full border self-start sm:self-auto ${
+                data.smtpConfig?.hasAppPassword
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                  : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+              }`}
+            >
+              {data.smtpConfig?.hasAppPassword
+                ? "✓ SMTP Configurado (AES-256)"
+                : "Pendiente Contraseña de Aplicación Google"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+            <div className="md:col-span-4">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Correo Emisor (Gmail SMTP)
+              </label>
+              <input
+                type="email"
+                value={smtpSender}
+                onChange={(e) => setSmtpSender(e.target.value)}
+                placeholder="lanxatechnology@gmail.com"
+                className="w-full px-3 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
+              />
+            </div>
+
+            <div className="md:col-span-5">
+              <label className="block text-[11px] text-slate-400 mb-1">
+                Contraseña de Aplicación de Google (16 letras)
+              </label>
+              <div className="relative">
+                <input
+                  type={showSmtpPw ? "text" : "password"}
+                  value={smtpAppPw}
+                  onChange={(e) => setSmtpAppPw(e.target.value)}
+                  placeholder={
+                    data.smtpConfig?.hasAppPassword
+                      ? "•••••••••••••••• (guardada, escribe para reemplazar)"
+                      : "xxxx xxxx xxxx xxxx"
+                  }
+                  className="w-full pl-3 pr-10 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs font-mono"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setShowSmtpPw((prev) => !prev)}
+                  aria-label={showSmtpPw ? "Ocultar clave" : "Ver clave"}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-200 transition"
+                >
+                  {showSmtpPw ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div className="md:col-span-3 flex items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={async () => {
+                  await runAdminAction(
+                    {
+                      action: "save_smtp_settings",
+                      senderEmail: smtpSender,
+                      appPassword: smtpAppPw,
+                    },
+                    `Credenciales SMTP guardadas para ${smtpSender}.`
+                  );
+                  setSmtpAppPw("");
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs transition"
+              >
+                Guardar SMTP
+              </button>
+              <button
+                type="button"
+                disabled={busy || !data.smtpConfig?.hasAppPassword}
+                title="Enviar código de prueba a tu correo de administrador"
+                onClick={() =>
+                  runAdminAction(
+                    { action: "test_smtp_email" },
+                    `Correo de prueba enviado a ${admin.email}.`
+                  )
+                }
+                className="py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 border border-slate-700 text-cyan-300 text-xs font-semibold inline-flex items-center gap-1 transition"
+              >
+                <Send className="w-3.5 h-3.5" />
+                Probar
+              </button>
+            </div>
+          </div>
+
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            Nota de seguridad de Gmail: inicia sesión en{" "}
+            <strong className="text-slate-300">lanxatechnology@gmail.com</strong>{" "}
+            → Cuenta de Google → Seguridad →{" "}
+            <strong className="text-slate-300">Contraseñas de aplicaciones</strong>,
+            genera una clave de 16 letras y pégala arriba (se cifra con
+            AES-256-GCM en Neon).
+          </p>
         </div>
 
         {/* Users Management Section */}

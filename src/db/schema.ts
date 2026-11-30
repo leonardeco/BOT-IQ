@@ -210,3 +210,12 @@ export const accessLog = pgTable("access_log", {
   deviceType: text("device_type").notNull().default("Escritorio"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 });
+
+export const systemSettings = pgTable("system_settings", {
+  id: text("id").primaryKey(), // "global"
+  smtpSenderEmail: text("smtp_sender_email")
+    .notNull()
+    .default("lanxatechnology@gmail.com"),
+  smtpAppPasswordEncrypted: text("smtp_app_password_encrypted"),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
