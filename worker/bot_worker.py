@@ -54,7 +54,7 @@ def process_active_users(sessions: Dict[str, IQOptionAdapter]) -> None:
                 SELECT bc.* FROM bot_config bc
                 JOIN "user" u ON u.id = bc.user_id
                 WHERE bc.is_running = true
-                  AND bc.execution_mode = 'IQ_WORKER'
+                  AND bc.execution_mode IN ('IQ_WORKER', 'IQ_SIGNAL_ONLY')
                   AND COALESCE(u.is_suspended, false) = false
                 """
             )
@@ -186,8 +186,50 @@ def process_active_users(sessions: Dict[str, IQOptionAdapter]) -> None:
                     continue
 
                 timeframe = int(cfg.get("timeframe_seconds") or 60)
+                exec_mode = str(cfg.get("execution_mode") or "IQ_WORKER")
                 candle_sync = bool(cfg.get("candle_sync_mode", True))
                 sec_in_bar = int(time.time()) % timeframe
+                secs_remaining = timeframe - sec_in_bar
+
+                # In IQ_SIGNAL_ONLY mode, scan during the last 20s BEFORE close to alert user in advance!
+                if exec_mode == "IQ_SIGNAL_ONLY":
+                    pairs = cfg.get("active_pairs") or ["EURUSD"]
+                    markets = cfg.get("market_types") or ["binary", "digital"]
+                    min_payout = int(cfg.get("min_payout") or 80)
+                    prefer_otc = bool(cfg.get("prefer_otc"))
+                    strategy_name = str(cfg.get("strategy") or "bollinger_rsi")
+                    strategy_params = cfg.get("strategy_params") or {}
+                    alert_msg = f"Radar IQ en vivo ({secs_remaining}s para nueva vela) — Escaneando {len(pairs)} pares..."
+
+                    for raw_pair in pairs:
+                        resolved = adapter.resolve_open_asset_and_market(
+                            raw_pair, markets, prefer_otc, min_payout
+                        )
+                        if not resolved:
+                            continue
+                        asset, mkt_type, payout_pct = resolved
+                        # Include forming candle to warn in the prior moment
+                        live_bars = adapter.api.get_candles(asset, timeframe, 50, time.time()) or []
+                        sig, reason, _ = analyze_candles(live_bars, strategy_name, strategy_params)
+                        if sig:
+                            accion = "COMPRA (CALL)" if sig == "CALL" else "VENTA (PUT)"
+                            alert_msg = f"⚡ PRE-ALERTA IQ OPTION: Prepara {accion} en {asset} (Payout {payout_pct:.0f}%) — Entra en {secs_remaining}s | {reason}"
+                            break
+
+                    cur.execute(
+                        """
+                        UPDATE bot_config
+                        SET current_balance = %s,
+                            worker_status = 'connected',
+                            worker_message = %s,
+                            last_heartbeat_at = NOW(),
+                            updated_at = NOW()
+                        WHERE user_id = %s
+                        """,
+                        (live_balance, alert_msg, user_id),
+                    )
+                    conn.commit()
+                    continue
 
                 # Non-repainting candle boundary sync: enter within first 6s of new candle
                 if candle_sync and sec_in_bar > 6:

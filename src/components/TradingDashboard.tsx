@@ -200,13 +200,14 @@ function playSignalChime(isCall: boolean) {
 
 function buildQuadcodeLuaScript(params: StrategyParams): string {
   return `-- BOT-IQ Pro | Pegar en IQ Option -> Indicadores -> Scripts -> Add new script
-instrument { name = "BOT-IQ Pro Signals", short_name = "BOT_IQ", overlay = true }
+-- Muestra Diamante Amarillo (MOMENTO PREVIO) + Flecha Grande (COMPRAR / VENDER)
+instrument { name = "BOT-IQ Pro Pre-Alerta + Señales", short_name = "BOT_IQ", overlay = true }
 
 bb_period = input(${params.bbPeriod}, "Periodo BB", input.integer, 5, 100, 1)
 bb_mult   = input(${params.bbStd}, "Desviacion BB", input.double, 0.5, 5.0, 0.1)
 rsi_len   = input(${params.rsiPeriod}, "Periodo RSI", input.integer, 2, 100, 1)
-rsi_os    = input(${params.rsiOversold + 2}, "RSI Sobreventa (CALL)", input.integer, 5, 48, 1)
-rsi_ob    = input(${params.rsiOverbought - 2}, "RSI Sobrecompra (PUT)", input.integer, 52, 95, 1)
+rsi_os    = input(${params.rsiOversold + 2}, "RSI Compra (CALL)", input.integer, 5, 48, 1)
+rsi_ob    = input(${params.rsiOverbought - 2}, "RSI Venta (PUT)", input.integer, 52, 95, 1)
 
 basis = sma(close, bb_period)
 dev   = bb_mult * stdev(close, bb_period)
@@ -219,11 +220,19 @@ plot(lower, "BB Inf", "#22d3ee", 1)
 plot(ema(close, ${params.emaFast}), "EMA ${params.emaFast}", "#fbbf24", 1)
 plot(ema(close, ${params.emaSlow}), "EMA ${params.emaSlow}", "#c084fc", 1)
 
-call_sig = (low <= lower or close <= lower) and (r <= rsi_os)
-put_sig  = (high >= upper or close >= upper) and (r >= rsi_ob)
+raw_call = (low <= lower or close <= lower) and (r <= rsi_os)
+raw_put  = (high >= upper or close >= upper) and (r >= rsi_ob)
+call_sig = raw_call and not raw_call[1]
+put_sig  = raw_put and not raw_put[1]
 
-plot_shape(call_sig, "CALL", shape_style.arrowup, shape_size.large, "#10b981", shape_location.belowbar, 0, "CALL", "#10b981")
-plot_shape(put_sig, "PUT", shape_style.arrowdown, shape_size.large, "#ef4444", shape_location.abovebar, 0, "PUT", "#ef4444")`;
+-- Momento previo: avisa antes para preparar monto y reloj en IQ Option
+prep_call = (not raw_call) and (close <= lower + dev * 0.28) and (r <= rsi_os + 7) and (close < open)
+prep_put  = (not raw_put) and (close >= upper - dev * 0.28) and (r >= rsi_ob - 7) and (close > open)
+
+plot_shape(prep_call, "Pre-Compra", shape_style.diamond, shape_size.normal, "#fbbf24", shape_location.belowbar, 0, "PREP COMPRA", "#fbbf24")
+plot_shape(prep_put, "Pre-Venta", shape_style.diamond, shape_size.normal, "#fbbf24", shape_location.abovebar, 0, "PREP VENTA", "#fbbf24")
+plot_shape(call_sig, "COMPRAR", shape_style.arrowup, shape_size.huge, "#10b981", shape_location.belowbar, 0, "COMPRAR", "#10b981")
+plot_shape(put_sig, "VENDER", shape_style.arrowdown, shape_size.huge, "#ef4444", shape_location.abovebar, 0, "VENDER", "#ef4444")`;
 }
 
 export function TradingDashboard({
@@ -1506,8 +1515,11 @@ export function TradingDashboard({
                       <option value="CLOUD_DEMO">
                         Simulador Demo en Nube (Directo en Vercel)
                       </option>
+                      <option value="IQ_SIGNAL_ONLY">
+                        Solo Pre-Alertas IQ Option (Avisa momento previo sin operar solo)
+                      </option>
                       <option value="IQ_WORKER">
-                        Conexión Directa IQ Option (Motor Python v2)
+                        Auto-Trading Directo IQ Option (Motor Python v2)
                       </option>
                     </select>
                   </div>

@@ -73,7 +73,11 @@ export async function POST(request: NextRequest) {
     const nextRun =
       typeof body.isRunning === "boolean" ? body.isRunning : !current.isRunning;
 
-    if (nextRun && current.executionMode === "IQ_WORKER") {
+    if (
+      nextRun &&
+      (current.executionMode === "IQ_WORKER" ||
+        current.executionMode === "IQ_SIGNAL_ONLY")
+    ) {
       const method = current.iqAuthMethod || "PASSWORD";
       if (method === "SSID" && !current.iqSsidEncrypted) {
         return NextResponse.json(
@@ -110,7 +114,9 @@ export async function POST(request: NextRequest) {
         workerMessage: nextRun
           ? current.executionMode === "CLOUD_DEMO"
             ? "Simulador Demo activo: analizando velas + Traders Mood..."
-            : "Esperando conexión del Motor Python v2 de IQ Option..."
+            : current.executionMode === "IQ_SIGNAL_ONLY"
+              ? "Modo Radar Manual activo: esperando Motor Python para enviar pre-alertas de IQ Option..."
+              : "Esperando conexión del Motor Python v2 de IQ Option..."
           : "Bot detenido manualmente por el usuario.",
         updatedAt: new Date(),
       })
@@ -144,7 +150,8 @@ export async function POST(request: NextRequest) {
   }
   if (
     body.executionMode === "CLOUD_DEMO" ||
-    body.executionMode === "IQ_WORKER"
+    body.executionMode === "IQ_WORKER" ||
+    body.executionMode === "IQ_SIGNAL_ONLY"
   ) {
     updates.executionMode = body.executionMode;
   }
