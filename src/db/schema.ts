@@ -50,13 +50,8 @@ export interface LiveSnapshot {
   updatedAt: string;
 }
 
-/** Velas cerradas reales por activo que el motor descarga para el backtester. */
-export interface CandleHistoryEntry {
-  pair: string;
-  timeframeSeconds: number;
-  candles: LiveSnapshot["candles"];
-  updatedAt: string;
-}
+/** Vela compacta: [timestamp (s), open, high, low, close]. */
+export type CompactCandle = [number, number, number, number, number];
 
 // ==========================================
 // Better Auth Core Tables + Admin RBAC
@@ -198,9 +193,22 @@ export const botConfig = pgTable("bot_config", {
   ),
   lastHeartbeatAt: timestamp("last_heartbeat_at"),
   liveSnapshot: jsonb("live_snapshot").$type<LiveSnapshot>(),
-  candleHistory: jsonb("candle_history").$type<
-    Record<string, CandleHistoryEntry>
-  >(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+// Velas cerradas REALES de IQ Option que acumula el motor (una fila por usuario + par + temporalidad).
+// Tabla aparte para no cargar miles de velas en cada consulta del panel.
+export const candleHistory = pgTable("candle_history", {
+  id: text("id").primaryKey(), // `${userId}:${pair}:${timeframeSeconds}`
+  userId: text("user_id")
+    .notNull()
+    .references(() => user.id, { onDelete: "cascade" }),
+  pair: text("pair").notNull(),
+  timeframeSeconds: integer("timeframe_seconds").notNull(),
+  candles: jsonb("candles").$type<CompactCandle[]>().notNull(),
+  candleCount: integer("candle_count").notNull().default(0),
+  firstTs: doublePrecision("first_ts"),
+  lastTs: doublePrecision("last_ts"),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 

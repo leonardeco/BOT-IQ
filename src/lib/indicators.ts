@@ -89,7 +89,9 @@ export function analyzeCandles(
   strategy: string,
   params: StrategyParams
 ): SignalAnalysis {
-  if (candles.length < 22) {
+  // IMPORTANTE: las reglas de señal (CALL/PUT) deben ser idénticas a worker/strategy.py,
+  // que es el código que opera de verdad. Así el backtest prueba lo mismo que se ejecuta.
+  if (candles.length < 25) {
     return {
       signal: null,
       setupState: "SCANNING",
@@ -134,13 +136,10 @@ export function analyzeCandles(
 
   // 1. Bollinger Bands + RSI Reversal
   if (strategy === "bollinger_rsi") {
-    if (
-      (lastCandle.close <= bb.lower || lastCandle.low <= bb.lower) &&
-      rsi <= params.rsiOversold + 2
-    ) {
+    if (lastCandle.close <= bb.lower && rsi <= params.rsiOversold) {
       const conf = Math.min(
         96,
-        Math.max(78, Math.round(80 + (params.rsiOversold + 2 - rsi) * 1.4))
+        Math.max(78, Math.round(80 + (params.rsiOversold - rsi) * 1.4))
       );
       const reason = `¡ENTRADA CALL (SUBE)! Vela tocó Banda Inferior (${snapshot.bbLower}) + RSI en sobreventa (${snapshot.rsi})`;
       return {
@@ -151,13 +150,10 @@ export function analyzeCandles(
         indicators: { ...snapshot, reason },
       };
     }
-    if (
-      (lastCandle.close >= bb.upper || lastCandle.high >= bb.upper) &&
-      rsi >= params.rsiOverbought - 2
-    ) {
+    if (lastCandle.close >= bb.upper && rsi >= params.rsiOverbought) {
       const conf = Math.min(
         96,
-        Math.max(78, Math.round(80 + (rsi - (params.rsiOverbought - 2)) * 1.4))
+        Math.max(78, Math.round(80 + (rsi - params.rsiOverbought) * 1.4))
       );
       const reason = `¡ENTRADA PUT (BAJA)! Vela tocó Banda Superior (${snapshot.bbUpper}) + RSI en sobrecompra (${snapshot.rsi})`;
       return {
@@ -205,7 +201,7 @@ export function analyzeCandles(
       emaFast > emaSlow &&
       prevCandle.close <= emaFast &&
       lastCandle.close > emaFast;
-    if ((crossedUp || trendUpPullback) && rsi > 48 && rsi < 74) {
+    if ((crossedUp || trendUpPullback) && rsi > 48 && rsi < 72) {
       const reason = `¡ENTRADA CALL (SUBE)! Impulso alcista EMA(${params.emaFast}/${params.emaSlow}) + RSI=${snapshot.rsi}`;
       return {
         signal: "CALL",
@@ -221,7 +217,7 @@ export function analyzeCandles(
       emaFast < emaSlow &&
       prevCandle.close >= emaFast &&
       lastCandle.close < emaFast;
-    if ((crossedDown || trendDownPullback) && rsi < 52 && rsi > 26) {
+    if ((crossedDown || trendDownPullback) && rsi < 52 && rsi > 28) {
       const reason = `¡ENTRADA PUT (BAJA)! Impulso bajista EMA(${params.emaFast}/${params.emaSlow}) + RSI=${snapshot.rsi}`;
       return {
         signal: "PUT",
@@ -245,7 +241,7 @@ export function analyzeCandles(
   if (strategy === "mhi") {
     const last3 = candles.slice(-3);
     const hasDoji = last3.some(
-      (c) => Math.abs(c.close - c.open) <= (c.high - c.low) * 0.04
+      (c) => Math.abs(c.close - c.open) <= (c.high - c.low) * 0.05
     );
     if (hasDoji) {
       return {
@@ -258,7 +254,7 @@ export function analyzeCandles(
     }
     const bulls = last3.filter((c) => c.close > c.open).length;
     const bears = 3 - bulls;
-    if (bulls >= 2 && rsi >= 52) {
+    if (bulls > bears && rsi > 45) {
       const reason = `¡ENTRADA PUT (BAJA)! Patrón MHI (${bulls}/3 velas verdes) -> Reversión a minoría`;
       return {
         signal: "PUT",
@@ -268,7 +264,7 @@ export function analyzeCandles(
         indicators: { ...snapshot, reason },
       };
     }
-    if (bears >= 2 && rsi <= 48) {
+    if (bears > bulls && rsi < 55) {
       const reason = `¡ENTRADA CALL (SUBE)! Patrón MHI (${bears}/3 velas rojas) -> Reversión a minoría`;
       return {
         signal: "CALL",
@@ -278,6 +274,13 @@ export function analyzeCandles(
         indicators: { ...snapshot, reason },
       };
     }
+    return {
+      signal: null,
+      setupState: "SCANNING",
+      confidence: 30,
+      reason: "Sin patrón MHI válido en las últimas 3 velas.",
+      indicators: snapshot,
+    };
   }
 
   // 4. Confluence VIP
@@ -287,8 +290,8 @@ export function analyzeCandles(
 
   if (
     lastCandle.low <= bb.lower &&
-    rsi <= params.rsiOversold + 5 &&
-    lowerWick >= body * 0.65
+    rsi <= params.rsiOversold + 4 &&
+    lowerWick >= body * 0.8
   ) {
     const reason = `¡ENTRADA VIP CALL! Mecha de rechazo en Banda Inferior + RSI=${snapshot.rsi}`;
     return {
@@ -301,8 +304,8 @@ export function analyzeCandles(
   }
   if (
     lastCandle.high >= bb.upper &&
-    rsi >= params.rsiOverbought - 5 &&
-    upperWick >= body * 0.65
+    rsi >= params.rsiOverbought - 4 &&
+    upperWick >= body * 0.8
   ) {
     const reason = `¡ENTRADA VIP PUT! Mecha de rechazo en Banda Superior + RSI=${snapshot.rsi}`;
     return {

@@ -244,22 +244,34 @@ class IQOptionAdapter:
             return 50.0
 
     def get_candles(
-        self, asset: str, timeframe_seconds: int = 60, count: int = 50, include_open: bool = False
+        self,
+        asset: str,
+        timeframe_seconds: int = 60,
+        count: int = 50,
+        include_open: bool = False,
+        end_time: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
-        """Velas ordenadas de la más antigua a la más reciente (petición directa, máx. 10 s)."""
+        """
+        Velas ordenadas de la más antigua a la más reciente (petición directa, máx. 10 s).
+        IQ Option entrega como máximo 1000 velas por petición; usa end_time para paginar.
+        """
         self.ensure_connected()
         if not self.asset_exists(asset):
             return []
         ws = self._ws()
         ws.candles.candles_data = None
         try:
-            ws.getcandles(OP_code.ACTIVES[asset], timeframe_seconds, count + 1, time.time())
+            ws.getcandles(
+                OP_code.ACTIVES[asset], timeframe_seconds, min(count + 1, 1000), end_time or time.time()
+            )
         except Exception as exc:  # noqa: BLE001
             logger.debug("No se pudieron pedir velas de %s: %s", asset, exc)
             return []
         raw = self._wait_for(lambda: ws.candles.candles_data, 10)
         if not raw or len(raw) < 2:
             return []
+        if end_time is not None:
+            return list(raw)  # página histórica: todas sus velas están cerradas
         return list(raw) if include_open else list(raw)[:-1]
 
     def is_market_open(self, asset: str) -> bool:

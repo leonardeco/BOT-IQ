@@ -4,7 +4,7 @@ import { desc, eq } from "drizzle-orm";
 import crypto from "node:crypto";
 import { auth } from "@/lib/auth";
 import { getDb } from "@/db";
-import { botConfig, tradeLog } from "@/db/schema";
+import { botConfig, candleHistory, tradeLog } from "@/db/schema";
 import { evaluateRisk } from "@/lib/risk";
 import {
   analyzeCandles,
@@ -177,11 +177,21 @@ export async function GET(request: NextRequest) {
     balanceKnown && isIqMode && useLiveData && snap ? snap.balance : cfg.currentBalance
   );
 
-  const historyPairs = Object.values(cfg.candleHistory ?? {}).map((h) => ({
+  // Resumen del historial real (sin cargar las velas: solo conteos y fechas).
+  const historyRows = await db
+    .select({
+      pair: candleHistory.pair,
+      candleCount: candleHistory.candleCount,
+      timeframeSeconds: candleHistory.timeframeSeconds,
+      updatedAt: candleHistory.updatedAt,
+    })
+    .from(candleHistory)
+    .where(eq(candleHistory.userId, session.user.id));
+  const historyPairs = historyRows.map((h) => ({
     pair: h.pair,
-    candles: h.candles?.length ?? 0,
+    candles: h.candleCount,
     timeframeSeconds: h.timeframeSeconds,
-    ageSec: Math.max(0, Math.round((now - Date.parse(h.updatedAt)) / 1000)),
+    ageSec: Math.max(0, Math.round((now - new Date(h.updatedAt).getTime()) / 1000)),
   }));
 
   const selectedPair =
@@ -284,7 +294,6 @@ export async function GET(request: NextRequest) {
     iqPasswordEncrypted,
     iqSsidEncrypted,
     liveSnapshot: _liveSnapshot,
-    candleHistory: _candleHistory,
     ...safeConfig
   } = cfg;
 

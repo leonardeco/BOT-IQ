@@ -54,8 +54,9 @@ WORKER_USER_EMAIL = os.getenv("WORKER_USER_EMAIL", "").strip().lower()
 LOOP_SECONDS = 2.5
 SNAPSHOT_EVERY_SECONDS = 4.0
 SNAPSHOT_CANDLES = 45
-HISTORY_CANDLES = 300
-HISTORY_EVERY_SECONDS = 300
+HISTORY_EVERY_SECONDS = 1800  # guarda velas nuevas cada 30 min (primera vez: al conectar)
+HISTORY_BACKFILL_PAGES = 4  # al conectar descarga hasta 4 x 1000 velas hacia atrás
+HISTORY_MAX_CANDLES = 6000  # tope por par (las más recientes)
 PENDING_2FA_TTL_SECONDS = 600
 IQ_MODES = ("IQ_WORKER", "IQ_SIGNAL_ONLY")
 
@@ -80,6 +81,8 @@ class UserSession:
     baseline_day: Optional[str] = None
     last_snapshot_at: float = 0.0
     last_history_at: float = 0.0
+    # activo -> {timestamp: [ts, open, high, low, close]}
+    history: Dict[str, Dict[int, List[float]]] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------- BD
@@ -89,7 +92,21 @@ def ensure_schema(conn: psycopg.Connection) -> None:
     """Columna aditiva para los datos en vivo que muestra el panel (idempotente)."""
     with conn.cursor() as cur:
         cur.execute("ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS live_snapshot jsonb")
-        cur.execute("ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS candle_history jsonb")
+        cur.execute(
+            """
+            CREATE TABLE IF NOT EXISTS candle_history (
+                id text PRIMARY KEY,
+                user_id text NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+                pair text NOT NULL,
+                timeframe_seconds integer NOT NULL,
+                candles jsonb NOT NULL,
+                candle_count integer NOT NULL DEFAULT 0,
+                first_ts double precision,
+                last_ts double precision,
+                updated_at timestamp NOT NULL DEFAULT now()
+            )
+            """
+        )
     conn.commit()
 
 
@@ -273,39 +290,79 @@ def maybe_publish_snapshot(cur, conn, sess, cfg, asset, market, payout, balance,
         sess.last_snapshot_at = time.time()
 
 
+def _compact(raw: Dict[str, Any]) -> List[float]:
+    c = normalize_candle(raw)
+    return [c["timestamp"], round(c["open"], 6), round(c["high"], 6), round(c["low"], 6), round(c["close"], 6)]
+
+
 def maybe_store_history(cur, conn, sess: UserSession, cfg: Dict[str, Any]) -> None:
     """
-    Cada 5 min guarda las últimas 300 velas cerradas REALES de cada par activo en
-    bot_config.candle_history. El backtester del panel usa estas velas.
+    Acumula velas cerradas REALES por par en la tabla candle_history (las usa el backtester).
+    Al conectar descarga hasta 4000 velas hacia atrás; después agrega las nuevas cada 30 min.
+    Se guardan como [ts, open, high, low, close] para ocupar poco.
     """
     if time.time() - sess.last_history_at < HISTORY_EVERY_SECONDS:
         return
     sess.last_history_at = time.time()
     adapter = sess.adapter
+    user_id = cfg["user_id"]
     timeframe = int(cfg.get("timeframe_seconds") or 60)
     prefer_otc = bool(cfg.get("prefer_otc"))
-    history: Dict[str, Any] = {}
 
     for raw_pair in cfg.get("active_pairs") or ["EURUSD"]:
         base = str(raw_pair).replace("-OTC", "")
         candidates = [f"{base}-OTC", base] if prefer_otc else [base, f"{base}-OTC"]
-        for asset in candidates:
-            if not adapter.asset_exists(asset) or not adapter.is_market_open(asset):
-                continue
-            bars = adapter.get_candles(asset, timeframe, HISTORY_CANDLES)
-            if len(bars) >= 80:
-                history[asset] = {
-                    "pair": asset,
-                    "timeframeSeconds": timeframe,
-                    "candles": [normalize_candle(c) for c in bars],
-                    "updatedAt": datetime.now(timezone.utc).isoformat(),
-                }
-            break
+        asset = next(
+            (a for a in candidates if adapter.asset_exists(a) and adapter.is_market_open(a)), None
+        )
+        if asset is None:
+            continue
+        row_id = f"{user_id}:{asset}:{timeframe}"
+        store = sess.history.get(asset)
 
-    if history:
-        update_config(cur, cfg["user_id"], candle_history=history)
+        if store is None:
+            store = {}
+            cur.execute("SELECT candles FROM candle_history WHERE id = %s", (row_id,))
+            row = cur.fetchone()
+            for c in (row or {}).get("candles") or []:
+                store[int(c[0])] = c
+            # Descarga hacia atrás por páginas de 1000 velas.
+            end_time: Optional[float] = None
+            for _ in range(HISTORY_BACKFILL_PAGES):
+                page = adapter.get_candles(asset, timeframe, 1000, end_time=end_time)
+                if not page:
+                    break
+                for raw in page:
+                    c = _compact(raw)
+                    store[int(c[0])] = c
+                oldest = min(int(r.get("from") or 0) for r in page)
+                end_time = oldest - 1
+            sess.history[asset] = store
+        else:
+            for raw in adapter.get_candles(asset, timeframe, 999):
+                c = _compact(raw)
+                store[int(c[0])] = c
+
+        if not store:
+            continue
+        # La última vela de la página más reciente puede estar abierta: se descarta.
+        now_bucket = int(time.time()) // timeframe * timeframe
+        candles = [store[k] for k in sorted(store) if k < now_bucket][-HISTORY_MAX_CANDLES:]
+        cur.execute(
+            """
+            INSERT INTO candle_history (id, user_id, pair, timeframe_seconds, candles, candle_count, first_ts, last_ts, updated_at)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+            ON CONFLICT (id) DO UPDATE SET
+                candles = EXCLUDED.candles,
+                candle_count = EXCLUDED.candle_count,
+                first_ts = EXCLUDED.first_ts,
+                last_ts = EXCLUDED.last_ts,
+                updated_at = NOW()
+            """,
+            (row_id, user_id, asset, timeframe, json.dumps(candles), len(candles), candles[0][0], candles[-1][0]),
+        )
         conn.commit()
-        logger.info("Velas históricas reales guardadas: %s", ", ".join(history.keys()))
+        logger.info("Historial real %s: %d velas guardadas.", asset, len(candles))
 
 
 def resolve_pairs(

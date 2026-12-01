@@ -1,15 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
+import { and, eq } from "drizzle-orm";
 import { auth } from "@/lib/auth";
+import { getDb } from "@/db";
+import { candleHistory } from "@/db/schema";
+import { generateDemoCandles, type Candle } from "@/lib/indicators";
 import {
-  analyzeCandles,
-  generateDemoCandles,
-  type Candle,
-} from "@/lib/indicators";
-import { evaluateRisk } from "@/lib/risk";
+  byDay,
+  byHour,
+  computeMetrics,
+  equityCurve,
+  outOfSampleTest,
+  simulateTrades,
+  verdictFor,
+  WARMUP_CANDLES,
+} from "@/lib/backtest";
 import { getOrCreateBotConfig } from "../state/route";
 
-const MIN_REAL_CANDLES = 80;
+const MIN_REAL_CANDLES = 300;
+const STRATEGIES = new Set(["bollinger_rsi", "ema_rsi", "mhi", "confluence"]);
 
 export async function POST(request: NextRequest) {
   const session = await auth.api.getSession({ headers: await headers() });
@@ -19,147 +28,91 @@ export async function POST(request: NextRequest) {
 
   const body = await request.json().catch(() => ({}));
   const cfg = await getOrCreateBotConfig(session.user.id);
-
-  const requestedPair = String(body.pair || cfg.activePairs?.[0] || "EURUSD-OTC");
-  const strategy = String(body.strategy || cfg.strategy || "bollinger_rsi");
   const isIqMode = cfg.executionMode !== "CLOUD_DEMO";
 
-  // 1) Velas reales que el motor descargó de IQ Option (prioridad absoluta).
-  const history = cfg.candleHistory ?? {};
-  const base = requestedPair.replace("-OTC", "");
-  const realEntry =
-    history[requestedPair] ?? history[`${base}-OTC`] ?? history[base] ?? null;
-  const hasReal =
-    realEntry !== null && (realEntry.candles?.length ?? 0) >= MIN_REAL_CANDLES;
+  const requestedPair = String(body.pair || cfg.activePairs?.[0] || "EURUSD");
+  const strategy = STRATEGIES.has(String(body.strategy)) ? String(body.strategy) : cfg.strategy;
+  const expBars = Math.max(1, Math.min(5, Number(body.expirationMinutes || cfg.expirationMinutes || 1)));
+  const optimize = Boolean(body.optimize);
+  const tzOffsetMinutes = Math.max(-840, Math.min(840, Number(body.tzOffsetMinutes || 0)));
+  const timeframe = cfg.timeframeSeconds || 60;
 
-  let allCandles: Candle[];
-  let dataSource: "iq_real" | "simulated";
+  // ---- Datos: velas reales acumuladas por el motor; en el simulador, velas simuladas.
+  let candles: Candle[] = [];
   let pair = requestedPair;
-  let historyAgeSec: number | null = null;
+  let dataSource: "iq_real" | "simulated" = "simulated";
 
-  if (hasReal && realEntry) {
-    allCandles = realEntry.candles;
-    dataSource = "iq_real";
-    pair = realEntry.pair;
-    historyAgeSec = Math.max(
-      0,
-      Math.round((Date.now() - Date.parse(realEntry.updatedAt)) / 1000)
+  const base = requestedPair.replace("-OTC", "");
+  const rows = await getDb()
+    .select()
+    .from(candleHistory)
+    .where(
+      and(eq(candleHistory.userId, session.user.id), eq(candleHistory.timeframeSeconds, timeframe))
     );
+  const row =
+    rows.find((r) => r.pair === requestedPair) ??
+    rows.find((r) => r.pair === `${base}-OTC`) ??
+    rows.find((r) => r.pair === base) ??
+    null;
+
+  if (row && row.candleCount >= MIN_REAL_CANDLES) {
+    candles = row.candles.map(([timestamp, open, high, low, close]) => ({
+      timestamp,
+      open,
+      high,
+      low,
+      close,
+      volume: 0,
+    }));
+    pair = row.pair;
+    dataSource = "iq_real";
   } else if (isIqMode) {
     // En modo IQ no se inventan velas: un resultado simulado engañaría al elegir estrategia.
+    const have = row?.candleCount ?? 0;
     return NextResponse.json(
       {
-        error: `Aún no hay velas reales de ${requestedPair}. Deja el motor encendido con el bot iniciado: descarga 300 velas de cada par cada 5 minutos.`,
+        error: `Aún no hay suficientes velas reales de ${requestedPair} (${have}/${MIN_REAL_CANDLES}). Deja el motor encendido con el bot iniciado: al conectar descarga hasta 4000 velas por par.`,
       },
       { status: 409 }
     );
   } else {
-    const candleCount = Math.min(260, Math.max(80, Number(body.candles || 180)));
-    allCandles = generateDemoCandles(pair, candleCount, cfg.timeframeSeconds || 60, false);
-    dataSource = "simulated";
+    candles = generateDemoCandles(pair, 1500, timeframe, false);
   }
 
-  const initialCapital = Math.max(
-    10,
-    Number(body.initialCapital || cfg.currentBalance || 1000)
-  );
-  // Payout real del par si el motor lo informó; si no, el mínimo configurado.
+  // ---- Payout real si el motor lo informó; si no, el mínimo configurado.
   const livePayout =
     cfg.liveSnapshot?.pair === pair ? Number(cfg.liveSnapshot?.payoutPct || 0) : 0;
-  const payoutPct = livePayout > 0 ? livePayout : Math.max(cfg.minPayout, 80);
-  const breakEvenWinRate = Math.round((100 / (100 + payoutPct)) * 1000) / 10;
+  const payoutPct = livePayout > 0 ? livePayout : Math.max(cfg.minPayout, 70);
 
-  let balance = initialCapital;
-  let peakBalance = initialCapital;
-  let maxDrawdownPct = 0;
-  let wins = 0;
-  let losses = 0;
-  let consWins = 0;
-  let consLosses = 0;
-  let lastWinProfit = 0;
-  const equityCurve: { step: number; balance: number }[] = [
-    { step: 0, balance: initialCapital },
-  ];
-
-  const expBars = Math.max(1, Math.min(5, cfg.expirationMinutes || 1));
-
-  for (let i = 30; i < allCandles.length - expBars; i++) {
-    const windowCandles = allCandles.slice(0, i + 1);
-    const analysis = analyzeCandles(windowCandles, strategy, cfg.strategyParams);
-
-    if (!analysis.signal) continue;
-
-    const risk = evaluateRisk({
-      currentBalance: balance,
-      startingDayBalance: initialCapital,
-      sizingMode: cfg.sizingMode,
-      riskPercent: cfg.riskPercent,
-      fixedAmount: cfg.fixedAmount,
-      maxMartingaleSteps: cfg.maxMartingaleSteps,
-      martingaleMultiplier: cfg.martingaleMultiplier,
-      sorosLevels: cfg.sorosLevels,
-      dailyStopWinPct: 100, // sin tope durante la simulación histórica
-      dailyStopLossPct: 95,
-      consecutiveLosses: consLosses,
-      consecutiveWins: consWins,
-      lastWinProfit,
-    });
-
-    if (!risk.allowed) break;
-
-    // Se entra al cierre de la vela de la señal y se compara con el cierre al expirar.
-    const entryClose = allCandles[i].close;
-    const exitClose = allCandles[i + expBars].close;
-    const won =
-      analysis.signal === "CALL" ? exitClose > entryClose : exitClose < entryClose;
-
-    const profit = won
-      ? Math.round(risk.stakeAmount * (payoutPct / 100) * 100) / 100
-      : -risk.stakeAmount;
-
-    balance = Math.round((balance + profit) * 100) / 100;
-    if (won) {
-      wins += 1;
-      consWins += 1;
-      consLosses = 0;
-      lastWinProfit = profit;
-    } else {
-      losses += 1;
-      consLosses += 1;
-      consWins = 0;
-      lastWinProfit = 0;
-    }
-
-    peakBalance = Math.max(peakBalance, balance);
-    const dd = ((peakBalance - balance) / peakBalance) * 100;
-    maxDrawdownPct = Math.max(maxDrawdownPct, dd);
-
-    equityCurve.push({ step: wins + losses, balance });
-    i += expBars - 1; // velas en las que la operación seguía abierta
-  }
-
-  const totalTrades = wins + losses;
-  const winRate = totalTrades > 0 ? Math.round((wins / totalTrades) * 1000) / 10 : 0;
-  const netProfit = Math.round((balance - initialCapital) * 100) / 100;
-  const roiPct = Math.round((netProfit / initialCapital) * 10000) / 100;
+  // ---- Simulación completa + validación fuera de muestra
+  const split = outOfSampleTest(candles, strategy, cfg.strategyParams, expBars, payoutPct, optimize);
+  const trades = simulateTrades(candles, strategy, split.params, expBars, payoutPct, WARMUP_CANDLES);
+  const full = computeMetrics(trades, payoutPct);
 
   return NextResponse.json({
+    dataSource,
     pair,
     strategy,
-    dataSource,
-    historyAgeSec,
+    timeframeSeconds: timeframe,
+    expirationMinutes: expBars,
     payoutPct,
-    breakEvenWinRate,
-    candlesEvaluated: allCandles.length,
-    initialCapital,
-    finalBalance: balance,
-    netProfit,
-    roiPct,
-    totalTrades,
-    wins,
-    losses,
-    winRate,
-    maxDrawdownPct: Math.round(maxDrawdownPct * 100) / 100,
-    equityCurve,
+    payoutSource: livePayout > 0 ? "iq_live" : "config",
+    candlesEvaluated: candles.length,
+    fromTs: candles[0]?.timestamp ?? null,
+    toTs: candles[candles.length - 1]?.timestamp ?? null,
+    full,
+    inSample: split.inSample,
+    outOfSample: split.outOfSample,
+    splitTs: split.splitTimestamp,
+    optimization: {
+      enabled: optimize,
+      combosTested: split.combosTested,
+      params: split.params,
+    },
+    verdict: verdictFor(full, split),
+    byHour: byHour(trades, tzOffsetMinutes),
+    byDay: byDay(trades, tzOffsetMinutes),
+    equity: equityCurve(trades),
+    recentTrades: trades.slice(-200).reverse(),
   });
 }

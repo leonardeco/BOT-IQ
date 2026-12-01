@@ -38,6 +38,7 @@ import {
 import { authClient } from "@/lib/auth-client";
 import { CandlestickChart } from "./CandlestickChart";
 import { IqConnectionPanel, type ConnectionInfo } from "./IqConnectionPanel";
+import { BacktestLab } from "./BacktestLab";
 import type {
   Candle,
   ChartSignalMarker,
@@ -118,26 +119,6 @@ interface TradeDTO {
     reason?: string;
   };
   openedAt: string;
-}
-
-interface BacktestResult {
-  pair: string;
-  strategy: string;
-  dataSource: "iq_real" | "simulated";
-  historyAgeSec: number | null;
-  payoutPct: number;
-  breakEvenWinRate: number;
-  candlesEvaluated: number;
-  initialCapital: number;
-  finalBalance: number;
-  netProfit: number;
-  roiPct: number;
-  totalTrades: number;
-  wins: number;
-  losses: number;
-  winRate: number;
-  maxDrawdownPct: number;
-  equityCurve: { step: number; balance: number }[];
 }
 
 interface DashboardStateResponse {
@@ -265,8 +246,6 @@ export function TradingDashboard({
   >("strategy");
   const [saving, setSaving] = useState(false);
   const [ticking, setTicking] = useState(false);
-  const [btLoading, setBtLoading] = useState(false);
-  const [btResult, setBtResult] = useState<BacktestResult | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
   // Notificaciones del navegador (señales y resultados), recordadas en este equipo.
   const [notifEnabled, setNotifEnabled] = useState(false);
@@ -614,37 +593,6 @@ export function TradingDashboard({
       await fetchState(false);
     } finally {
       setTicking(false);
-    }
-  }
-
-  async function handleRunBacktest() {
-    if (!data || !form) return;
-    setBtLoading(true);
-    try {
-      const res = await fetch("/api/bot/backtest", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          pair: data.marketPreview.pair,
-          strategy: form.strategy,
-          initialCapital: data.config.currentBalance,
-          candles: 180,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setBtResult(null);
-        notify("err", json.error || "No se pudo ejecutar el backtest.");
-        return;
-      }
-      const result = json as BacktestResult;
-      setBtResult(result);
-      notify(
-        "ok",
-        `Backtest ${result.dataSource === "iq_real" ? "con velas reales" : "simulado"}: ${result.totalTrades} operaciones (${result.winRate}% aciertos).`
-      );
-    } finally {
-      setBtLoading(false);
     }
   }
 
@@ -1680,85 +1628,23 @@ export function TradingDashboard({
                     </p>
                   </div>
 
-                  {/* Quantitative Backtester */}
-                  <div className="p-3.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-200">
-                        Backtester{" "}
-                        <span className="font-normal text-slate-400">
-                          ({isIqMode ? "velas reales de IQ Option" : "velas simuladas"})
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        disabled={btLoading}
-                        onClick={handleRunBacktest}
-                        className="px-3 py-1 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-[11px] transition"
-                      >
-                        {btLoading ? "Calculando..." : "Simular"}
-                      </button>
-                    </div>
-
-                    {btResult ? (
-                      <>
-                      <p className="text-[11px] text-slate-400">
-                        <span
-                          className={`font-bold ${
-                            btResult.dataSource === "iq_real" ? "text-emerald-300" : "text-amber-300"
-                          }`}
-                        >
-                          {btResult.dataSource === "iq_real" ? "● Velas reales" : "● Simulado"}
-                        </span>{" "}
-                        · {btResult.pair} · {btResult.candlesEvaluated} velas · payout {btResult.payoutPct}%
-                        {btResult.historyAgeSec !== null &&
-                          ` · descargadas hace ${Math.round(btResult.historyAgeSec / 60)} min`}
-                      </p>
-                      <div className="grid grid-cols-2 gap-2 pt-1 text-xs font-mono">
-                        <div className="p-2 rounded-lg bg-[#0f1626] border border-slate-800">
-                          <span className="text-[10px] text-slate-400 block">
-                            WIN RATE ({btResult.totalTrades} OPS)
-                          </span>
-                          <strong className="text-emerald-400">
-                            {btResult.winRate}% ({btResult.wins}W/
-                            {btResult.losses}L)
-                          </strong>
-                        </div>
-                        <div className="p-2 rounded-lg bg-[#0f1626] border border-slate-800">
-                          <span className="text-[10px] text-slate-400 block">
-                            ROI / MAX DD
-                          </span>
-                          <strong
-                            className={
-                              btResult.netProfit >= 0
-                                ? "text-emerald-400"
-                                : "text-red-400"
-                            }
-                          >
-                            {btResult.roiPct >= 0 ? "+" : ""}
-                            {btResult.roiPct}% (DD {btResult.maxDrawdownPct}%)
-                          </strong>
-                        </div>
-                      </div>
-                      <p className="text-[11px] text-slate-400 leading-relaxed">
-                        Para no perder necesitas acertar más del{" "}
-                        <strong className="text-slate-200">{btResult.breakEvenWinRate}%</strong>{" "}
-                        con este payout.{" "}
-                        {btResult.totalTrades < 30 &&
-                          "Con menos de 30 operaciones el resultado no es concluyente."}
-                      </p>
-                      </>
-                    ) : (
-                      <p className="text-[11px] text-slate-400">
-                        Prueba {form.strategy.toUpperCase()} en {marketPreview.pair}.{" "}
-                        {isIqMode &&
-                          (data.connection.historyPairs.length > 0
-                            ? `Velas reales disponibles: ${data.connection.historyPairs
-                                .map((h) => `${h.pair} (${h.candles})`)
-                                .join(", ")}.`
-                            : "Aún no hay velas reales: el motor las descarga al iniciar el bot.")}
-                      </p>
-                    )}
-                  </div>
+                  {/* Backtester completo: sección propia más abajo */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      document
+                        .getElementById("backtest-lab")
+                        ?.scrollIntoView({ behavior: "smooth", block: "start" })
+                    }
+                    className="w-full p-3.5 rounded-xl bg-[#070b14] border border-cyan-500/30 hover:border-cyan-400/60 text-left transition"
+                  >
+                    <span className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
+                      <FlaskConical className="w-4 h-4" /> Abrir Laboratorio de Backtest ↓
+                    </span>
+                    <span className="block text-[11px] text-slate-400 mt-1">
+                      Velas reales, p-value, validación fuera de muestra y aciertos por hora.
+                    </span>
+                  </button>
 
                   {/* Webhook API */}
                   <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800 space-y-1.5">
@@ -1980,6 +1866,16 @@ export function TradingDashboard({
             </form>
           </div>
         </div>
+
+        <BacktestLab
+          pairs={config.activePairs}
+          defaultPair={marketPreview.pair}
+          defaultStrategy={config.strategy}
+          defaultExpiration={config.expirationMinutes}
+          isIqMode={isIqMode}
+          historyPairs={data.connection.historyPairs}
+          notify={notify}
+        />
 
         {/* Live Trade Log: Mobile Cards (< md) + Desktop Table (>= md) */}
         <div className="rounded-2xl bg-[#0f1626] border border-slate-800 overflow-hidden">
