@@ -33,6 +33,7 @@ import {
   ArrowUpCircle,
   ArrowDownCircle,
   Code2,
+  MonitorSmartphone,
 } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { CandlestickChart } from "./CandlestickChart";
@@ -122,6 +123,10 @@ interface TradeDTO {
 interface BacktestResult {
   pair: string;
   strategy: string;
+  dataSource: "iq_real" | "simulated";
+  historyAgeSec: number | null;
+  payoutPct: number;
+  breakEvenWinRate: number;
   candlesEvaluated: number;
   initialCapital: number;
   finalBalance: number;
@@ -176,6 +181,15 @@ const AVAILABLE_MARKETS = [
   { id: "forex", label: "Forex (CFD)" },
   { id: "crypto", label: "Cripto" },
 ];
+
+// En Android Chrome `new Notification` lanza error (exige service worker): se ignora.
+function showBrowserNotification(title: string, options?: NotificationOptions) {
+  try {
+    new Notification(title, options);
+  } catch {
+    // Notificación no disponible en este navegador
+  }
+}
 
 function playSignalChime(isCall: boolean) {
   try {
@@ -254,6 +268,9 @@ export function TradingDashboard({
   const [btLoading, setBtLoading] = useState(false);
   const [btResult, setBtResult] = useState<BacktestResult | null>(null);
   const [soundEnabled, setSoundEnabled] = useState(true);
+  // Notificaciones del navegador (señales y resultados), recordadas en este equipo.
+  const [notifEnabled, setNotifEnabled] = useState(false);
+  const seenClosedTradesRef = useRef<Set<string> | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(60);
   const lastAlertedKeyRef = useRef<string>("");
   const [toast, setToast] = useState<{
@@ -315,9 +332,51 @@ export function TradingDashboard({
     return () => clearInterval(timer);
   }, [data?.config.timeframeSeconds]);
 
-  // Play chime when a fresh CALL/PUT entry signal appears
   useEffect(() => {
-    if (!soundEnabled || !data) return;
+    if (
+      typeof window !== "undefined" &&
+      "Notification" in window &&
+      Notification.permission === "granted" &&
+      window.localStorage.getItem("botiq-notif") === "1"
+    ) {
+      setNotifEnabled(true);
+    }
+  }, []);
+
+  async function toggleNotifications() {
+    if (!("Notification" in window)) {
+      notify("err", "Este navegador no admite notificaciones.");
+      return;
+    }
+    if (notifEnabled) {
+      setNotifEnabled(false);
+      window.localStorage.setItem("botiq-notif", "0");
+      notify("ok", "Notificaciones del navegador desactivadas.");
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") {
+      notify(
+        "err",
+        "El navegador bloqueó las notificaciones. Actívalas en el candado de la barra de direcciones."
+      );
+      return;
+    }
+    setNotifEnabled(true);
+    window.localStorage.setItem("botiq-notif", "1");
+    showBrowserNotification("BOT-IQ Pro", {
+      body: "Notificaciones activadas: te avisaré de señales y resultados.",
+    });
+  }
+
+  // Señal nueva: sonido + notificación. Solo con datos confiables (simulador o IQ en vivo),
+  // nunca con precios simulados mientras estás en modo IQ Option.
+  useEffect(() => {
+    if (!data) return;
+    const trusted =
+      data.config.executionMode === "CLOUD_DEMO" ||
+      data.marketPreview.dataSource === "iq_live";
+    if (!trusted) return;
     const topSig =
       data.marketPreview.activeEntrySignals?.find((s) => s.signal !== null) ||
       null;
@@ -326,10 +385,37 @@ export function TradingDashboard({
       const alertKey = `${topSig.pair}:${topSig.signal}:${minuteBucket}`;
       if (lastAlertedKeyRef.current !== alertKey) {
         lastAlertedKeyRef.current = alertKey;
-        playSignalChime(topSig.signal === "CALL");
+        if (soundEnabled) playSignalChime(topSig.signal === "CALL");
+        if (notifEnabled && document.visibilityState !== "visible") {
+          showBrowserNotification(
+            `${topSig.signal === "CALL" ? "▲ SUBE" : "▼ BAJA"} · ${topSig.pair}`,
+            { body: topSig.reason, tag: "botiq-signal" }
+          );
+        }
       }
     }
-  }, [data, soundEnabled]);
+  }, [data, soundEnabled, notifEnabled]);
+
+  // Operación cerrada: notificación con el resultado (solo las que se cierran después de abrir el panel).
+  useEffect(() => {
+    if (!data) return;
+    const closed = data.trades.filter((t) => t.status !== "OPEN");
+    if (seenClosedTradesRef.current === null) {
+      seenClosedTradesRef.current = new Set(closed.map((t) => t.id));
+      return;
+    }
+    for (const t of closed) {
+      if (seenClosedTradesRef.current.has(t.id)) continue;
+      seenClosedTradesRef.current.add(t.id);
+      if (notifEnabled) {
+        const sign = t.profit >= 0 ? "+" : "";
+        showBrowserNotification(`${t.status === "WIN" ? "✅ Ganada" : t.status === "LOSS" ? "❌ Perdida" : "➖ Empate"} · ${t.asset}`, {
+          body: `${t.direction} · ${sign}${t.profit.toFixed(2)} USD (${t.accountType})`,
+          tag: `botiq-trade-${t.id}`,
+        });
+      }
+    }
+  }, [data, notifEnabled]);
 
   useEffect(() => {
     const interval = setInterval(async () => {
@@ -545,14 +631,18 @@ export function TradingDashboard({
           candles: 180,
         }),
       });
-      if (res.ok) {
-        const json: BacktestResult = await res.json();
-        setBtResult(json);
-        notify(
-          "ok",
-          `Backtest completado: ${json.totalTrades} trades (${json.winRate}% Win Rate).`
-        );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setBtResult(null);
+        notify("err", json.error || "No se pudo ejecutar el backtest.");
+        return;
       }
+      const result = json as BacktestResult;
+      setBtResult(result);
+      notify(
+        "ok",
+        `Backtest ${result.dataSource === "iq_real" ? "con velas reales" : "simulado"}: ${result.totalTrades} operaciones (${result.winRate}% aciertos).`
+      );
     } finally {
       setBtLoading(false);
     }
@@ -597,6 +687,13 @@ export function TradingDashboard({
   }
 
   const { config, stats, marketPreview, trades } = data;
+  const { balanceKnown } = data.connection;
+  const isIqMode = config.executionMode !== "CLOUD_DEMO";
+  // En modo IQ Option las señales solo valen con velas reales del motor.
+  const signalsTrusted = !isIqMode || marketPreview.dataSource === "iq_live";
+  const fmtStake = balanceKnown
+    ? `${stats.riskPreview.stakeAmount.toFixed(2)} USD`
+    : "— (conecta el motor)";
   const dailyPnlUsd =
     Math.round((config.currentBalance - config.startingDayBalance) * 100) / 100;
   const dailyPnlPct = stats.riskPreview.dailyPnlPct;
@@ -607,11 +704,12 @@ export function TradingDashboard({
   const currentPairRadar = marketPreview.radar?.find(
     (r) => r.basePair === selectedPair
   );
-  const topSignal =
-    (currentPairRadar?.signal ? currentPairRadar : null) ||
-    marketPreview.activeEntrySignals?.find((s) => s.signal !== null) ||
-    marketPreview.activeEntrySignals?.[0] ||
-    null;
+  const topSignal = !signalsTrusted
+    ? null
+    : (currentPairRadar?.signal ? currentPairRadar : null) ||
+      marketPreview.activeEntrySignals?.find((s) => s.signal !== null) ||
+      marketPreview.activeEntrySignals?.[0] ||
+      null;
 
   const isActionWindow = secondsLeft <= 10 || secondsLeft >= (config.timeframeSeconds || 60) - 5;
   const fmtCountdown = `${String(Math.floor(secondsLeft / 60)).padStart(2, "0")}:${String(secondsLeft % 60).padStart(2, "0")}`;
@@ -666,6 +764,23 @@ export function TradingDashboard({
               ) : (
                 <BellOff className="w-4 h-4" />
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleNotifications}
+              title={
+                notifEnabled
+                  ? "Notificaciones del navegador activadas"
+                  : "Activar notificaciones del navegador (señales y resultados)"
+              }
+              className={`p-2 rounded-xl border transition ${
+                notifEnabled
+                  ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300"
+                  : "bg-slate-900 border-slate-800 text-slate-500"
+              }`}
+            >
+              <MonitorSmartphone className="w-4 h-4" />
             </button>
 
             {user.isAdmin && (
@@ -807,9 +922,13 @@ export function TradingDashboard({
                     <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-amber-400 text-slate-950">
                       PRE-ALERTA EN FORMACIÓN ({topSignal.pair})
                     </span>
+                  ) : !signalsTrusted ? (
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-700 text-slate-200">
+                      SEÑALES EN PAUSA
+                    </span>
                   ) : (
                     <span className="text-xs text-slate-400">
-                      Escaneando 7 pares en busca de entrada de alta probabilidad...
+                      Escaneando {marketPreview.radar?.length ?? 0} par(es) en busca de entrada...
                     </span>
                   )}
                 </div>
@@ -842,8 +961,14 @@ export function TradingDashboard({
                     </span>{" "}
                     · Monto sugerido:{" "}
                     <span className="text-emerald-300 font-mono">
-                      {stats.riskPreview.stakeAmount.toFixed(2)} USD
+                      {fmtStake}
                     </span>
+                  </div>
+                ) : !signalsTrusted ? (
+                  <div className="text-xs sm:text-sm text-slate-300">
+                    No hay velas reales de IQ Option todavía, así que no se muestran
+                    señales: serían de precios simulados. Enciende el motor e inicia
+                    el bot (recuadro «Conexión IQ Option»).
                   </div>
                 ) : (
                   <div className="text-xs sm:text-sm text-slate-300">
@@ -900,18 +1025,31 @@ export function TradingDashboard({
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
           <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
             <div className="flex items-center justify-between text-[10px] sm:text-xs text-slate-400 mb-1">
-              <span className="truncate">BALANCE ({config.accountType})</span>
+              <span className="truncate">
+                {isIqMode ? `SALDO IQ (${config.accountType})` : "BALANCE SIMULADOR"}
+              </span>
               <Wallet className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400 shrink-0" />
             </div>
             <div className="text-base sm:text-2xl font-extrabold font-mono tracking-tight truncate">
-              {config.currentBalance.toLocaleString("en-US", {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}{" "}
-              <span className="text-[10px] sm:text-sm font-semibold text-slate-400">
-                USD
-              </span>
+              {balanceKnown ? (
+                <>
+                  {config.currentBalance.toLocaleString("en-US", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}{" "}
+                  <span className="text-[10px] sm:text-sm font-semibold text-slate-400">
+                    USD
+                  </span>
+                </>
+              ) : (
+                <span className="text-slate-500">—</span>
+              )}
             </div>
+            {isIqMode ? (
+              <p className="text-[10px] sm:text-xs text-slate-400 mt-2.5 truncate">
+                {balanceKnown ? "Saldo real informado por el motor" : "Conecta el motor para ver tu saldo"}
+              </p>
+            ) : (
             <div className="mt-2.5 flex flex-wrap items-center gap-1">
               {[100, 500, 1000, 10000].map((amt) => (
                 <button
@@ -923,6 +1061,7 @@ export function TradingDashboard({
                 </button>
               ))}
             </div>
+            )}
           </div>
 
           <div className="p-3.5 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
@@ -936,15 +1075,25 @@ export function TradingDashboard({
             </div>
             <div
               className={`text-base sm:text-2xl font-extrabold font-mono truncate ${
-                dailyPnlUsd >= 0 ? "text-emerald-400" : "text-red-400"
+                !balanceKnown
+                  ? "text-slate-500"
+                  : dailyPnlUsd >= 0
+                    ? "text-emerald-400"
+                    : "text-red-400"
               }`}
             >
-              {dailyPnlUsd >= 0 ? "+" : ""}
-              {dailyPnlUsd.toFixed(2)}
-              <span className="text-[10px] sm:text-sm ml-1">
-                ({dailyPnlPct >= 0 ? "+" : ""}
-                {dailyPnlPct.toFixed(1)}%)
-              </span>
+              {balanceKnown ? (
+                <>
+                  {dailyPnlUsd >= 0 ? "+" : ""}
+                  {dailyPnlUsd.toFixed(2)}
+                  <span className="text-[10px] sm:text-sm ml-1">
+                    ({dailyPnlPct >= 0 ? "+" : ""}
+                    {dailyPnlPct.toFixed(1)}%)
+                  </span>
+                </>
+              ) : (
+                "—"
+              )}
             </div>
             <p className="text-[10px] sm:text-xs text-slate-400 mt-2.5 truncate">
               TP: <span className="text-emerald-400">+{config.dailyStopWinPct}%</span>{" "}
@@ -973,10 +1122,16 @@ export function TradingDashboard({
               <Gauge className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-indigo-400 shrink-0" />
             </div>
             <div className="text-base sm:text-2xl font-extrabold font-mono text-indigo-300 truncate">
-              {stats.riskPreview.stakeAmount.toFixed(2)}{" "}
-              <span className="text-[10px] sm:text-sm font-normal text-slate-400">
-                USD
-              </span>
+              {balanceKnown ? (
+                <>
+                  {stats.riskPreview.stakeAmount.toFixed(2)}{" "}
+                  <span className="text-[10px] sm:text-sm font-normal text-slate-400">
+                    USD
+                  </span>
+                </>
+              ) : (
+                <span className="text-slate-500">—</span>
+              )}
             </div>
             <p className="text-[10px] sm:text-xs text-slate-400 mt-2.5 truncate">
               {config.sizingMode === "percent_balance"
@@ -988,7 +1143,7 @@ export function TradingDashboard({
         </div>
 
         {/* Live Multi-Asset Market Radar */}
-        {marketPreview.radar && marketPreview.radar.length > 0 && (
+        {signalsTrusted && marketPreview.radar && marketPreview.radar.length > 0 && (
           <div
             className={`flex gap-2 overflow-x-auto no-scrollbar pb-1 ${
               marketPreview.radar.length >= 7 ? "lg:grid lg:grid-cols-7" : ""
@@ -1529,7 +1684,10 @@ export function TradingDashboard({
                   <div className="p-3.5 rounded-xl bg-[#070b14] border border-slate-800 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-slate-200">
-                        Backtester (180 Velas)
+                        Backtester{" "}
+                        <span className="font-normal text-slate-400">
+                          ({isIqMode ? "velas reales de IQ Option" : "velas simuladas"})
+                        </span>
                       </span>
                       <button
                         type="button"
@@ -1542,6 +1700,19 @@ export function TradingDashboard({
                     </div>
 
                     {btResult ? (
+                      <>
+                      <p className="text-[11px] text-slate-400">
+                        <span
+                          className={`font-bold ${
+                            btResult.dataSource === "iq_real" ? "text-emerald-300" : "text-amber-300"
+                          }`}
+                        >
+                          {btResult.dataSource === "iq_real" ? "● Velas reales" : "● Simulado"}
+                        </span>{" "}
+                        · {btResult.pair} · {btResult.candlesEvaluated} velas · payout {btResult.payoutPct}%
+                        {btResult.historyAgeSec !== null &&
+                          ` · descargadas hace ${Math.round(btResult.historyAgeSec / 60)} min`}
+                      </p>
                       <div className="grid grid-cols-2 gap-2 pt-1 text-xs font-mono">
                         <div className="p-2 rounded-lg bg-[#0f1626] border border-slate-800">
                           <span className="text-[10px] text-slate-400 block">
@@ -1568,10 +1739,23 @@ export function TradingDashboard({
                           </strong>
                         </div>
                       </div>
+                      <p className="text-[11px] text-slate-400 leading-relaxed">
+                        Para no perder necesitas acertar más del{" "}
+                        <strong className="text-slate-200">{btResult.breakEvenWinRate}%</strong>{" "}
+                        con este payout.{" "}
+                        {btResult.totalTrades < 30 &&
+                          "Con menos de 30 operaciones el resultado no es concluyente."}
+                      </p>
+                      </>
                     ) : (
                       <p className="text-[11px] text-slate-400">
-                        Prueba {form.strategy.toUpperCase()} en{" "}
-                        {marketPreview.pair} antes de entrar en real.
+                        Prueba {form.strategy.toUpperCase()} en {marketPreview.pair}.{" "}
+                        {isIqMode &&
+                          (data.connection.historyPairs.length > 0
+                            ? `Velas reales disponibles: ${data.connection.historyPairs
+                                .map((h) => `${h.pair} (${h.candles})`)
+                                .join(", ")}.`
+                            : "Aún no hay velas reales: el motor las descarga al iniciar el bot.")}
                       </p>
                     )}
                   </div>

@@ -54,6 +54,8 @@ WORKER_USER_EMAIL = os.getenv("WORKER_USER_EMAIL", "").strip().lower()
 LOOP_SECONDS = 2.5
 SNAPSHOT_EVERY_SECONDS = 4.0
 SNAPSHOT_CANDLES = 45
+HISTORY_CANDLES = 300
+HISTORY_EVERY_SECONDS = 300
 PENDING_2FA_TTL_SECONDS = 600
 IQ_MODES = ("IQ_WORKER", "IQ_SIGNAL_ONLY")
 
@@ -77,6 +79,7 @@ class UserSession:
     pending_since: float = field(default_factory=time.time)
     baseline_day: Optional[str] = None
     last_snapshot_at: float = 0.0
+    last_history_at: float = 0.0
 
 
 # ---------------------------------------------------------------------- BD
@@ -86,6 +89,7 @@ def ensure_schema(conn: psycopg.Connection) -> None:
     """Columna aditiva para los datos en vivo que muestra el panel (idempotente)."""
     with conn.cursor() as cur:
         cur.execute("ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS live_snapshot jsonb")
+        cur.execute("ALTER TABLE bot_config ADD COLUMN IF NOT EXISTS candle_history jsonb")
     conn.commit()
 
 
@@ -267,6 +271,41 @@ def maybe_publish_snapshot(cur, conn, sess, cfg, asset, market, payout, balance,
         update_config(cur, cfg["user_id"], live_snapshot=snap)
         conn.commit()
         sess.last_snapshot_at = time.time()
+
+
+def maybe_store_history(cur, conn, sess: UserSession, cfg: Dict[str, Any]) -> None:
+    """
+    Cada 5 min guarda las últimas 300 velas cerradas REALES de cada par activo en
+    bot_config.candle_history. El backtester del panel usa estas velas.
+    """
+    if time.time() - sess.last_history_at < HISTORY_EVERY_SECONDS:
+        return
+    sess.last_history_at = time.time()
+    adapter = sess.adapter
+    timeframe = int(cfg.get("timeframe_seconds") or 60)
+    prefer_otc = bool(cfg.get("prefer_otc"))
+    history: Dict[str, Any] = {}
+
+    for raw_pair in cfg.get("active_pairs") or ["EURUSD"]:
+        base = str(raw_pair).replace("-OTC", "")
+        candidates = [f"{base}-OTC", base] if prefer_otc else [base, f"{base}-OTC"]
+        for asset in candidates:
+            if not adapter.asset_exists(asset) or not adapter.is_market_open(asset):
+                continue
+            bars = adapter.get_candles(asset, timeframe, HISTORY_CANDLES)
+            if len(bars) >= 80:
+                history[asset] = {
+                    "pair": asset,
+                    "timeframeSeconds": timeframe,
+                    "candles": [normalize_candle(c) for c in bars],
+                    "updatedAt": datetime.now(timezone.utc).isoformat(),
+                }
+            break
+
+    if history:
+        update_config(cur, cfg["user_id"], candle_history=history)
+        conn.commit()
+        logger.info("Velas históricas reales guardadas: %s", ", ".join(history.keys()))
 
 
 def resolve_pairs(
@@ -528,6 +567,12 @@ def process_user(cur, conn, cfg: Dict[str, Any], sessions: Dict[str, UserSession
     balance = sess.adapter.get_balance()
     if refresh_day_baseline(cur, conn, sess, user_id, balance):
         cfg["starting_day_balance"] = balance
+
+    try:
+        maybe_store_history(cur, conn, sess, cfg)
+    except Exception as exc:  # noqa: BLE001 - el historial es opcional
+        conn.rollback()
+        logger.warning("No se pudo guardar el historial de velas: %s", exc)
 
     if exec_mode == "IQ_SIGNAL_ONLY":
         run_signal_only(cur, conn, sess, cfg, balance)

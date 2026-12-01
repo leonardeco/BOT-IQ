@@ -125,8 +125,9 @@ export async function GET(request: NextRequest) {
   const netProfit =
     Math.round(closedTrades.reduce((acc, t) => acc + t.profit, 0) * 100) / 100;
 
-  const riskPreview = evaluateRisk({
-    currentBalance: cfg.currentBalance,
+  // (el cálculo de riesgo va más abajo, cuando se sabe qué saldo es real)
+  const buildRiskPreview = (balance: number) => evaluateRisk({
+    currentBalance: balance,
     startingDayBalance: cfg.startingDayBalance,
     sizingMode: cfg.sizingMode,
     riskPercent: cfg.riskPercent,
@@ -161,6 +162,27 @@ export async function GET(request: NextRequest) {
       liveAgeSec !== null &&
       liveAgeSec <= LIVE_DATA_FRESH_SEC
   );
+
+  // Saldo: en modo IQ solo es válido si el motor ya informó el saldo de ESTA cuenta
+  // (PRACTICE/REAL). Antes de eso current_balance guarda el saldo virtual del simulador.
+  const balanceKnown = isIqMode
+    ? Boolean(snap && snap.accountType === cfg.accountType)
+    : true;
+  const balanceSource: "iq" | "simulated" | "unknown" = !isIqMode
+    ? "simulated"
+    : balanceKnown
+      ? "iq"
+      : "unknown";
+  const riskPreview = buildRiskPreview(
+    balanceKnown && isIqMode && useLiveData && snap ? snap.balance : cfg.currentBalance
+  );
+
+  const historyPairs = Object.values(cfg.candleHistory ?? {}).map((h) => ({
+    pair: h.pair,
+    candles: h.candles?.length ?? 0,
+    timeframeSeconds: h.timeframeSeconds,
+    ageSec: Math.max(0, Math.round((now - Date.parse(h.updatedAt)) / 1000)),
+  }));
 
   const selectedPair =
     request.nextUrl.searchParams.get("pair") ||
@@ -262,6 +284,7 @@ export async function GET(request: NextRequest) {
     iqPasswordEncrypted,
     iqSsidEncrypted,
     liveSnapshot: _liveSnapshot,
+    candleHistory: _candleHistory,
     ...safeConfig
   } = cfg;
 
@@ -279,6 +302,9 @@ export async function GET(request: NextRequest) {
       liveAgeSec,
       liveBalance: useLiveData && snap ? snap.balance : null,
       liveMarket: useLiveData && snap ? snap.market : null,
+      balanceKnown,
+      balanceSource,
+      historyPairs,
     },
     stats: {
       totalTrades: closedTrades.length,

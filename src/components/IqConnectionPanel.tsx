@@ -22,6 +22,14 @@ export interface ConnectionInfo {
   liveAgeSec: number | null;
   liveBalance: number | null;
   liveMarket: string | null;
+  balanceKnown: boolean;
+  balanceSource: "iq" | "simulated" | "unknown";
+  historyPairs: {
+    pair: string;
+    candles: number;
+    timeframeSeconds: number;
+    ageSec: number;
+  }[];
 }
 
 interface PanelConfig {
@@ -250,10 +258,12 @@ export function IqConnectionPanel({
             </div>
             <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800">
               <p className="text-[10px] uppercase tracking-wider text-slate-500">
-                Saldo {connection.liveData ? "IQ en vivo" : "registrado"}
+                Saldo {connection.liveData ? "IQ en vivo" : "IQ Option"}
               </p>
               <p className="text-sm font-bold text-slate-100">
-                {balance.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD
+                {connection.balanceKnown
+                  ? `${balance.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USD`
+                  : "— (aún sin conectar)"}
               </p>
             </div>
           </div>

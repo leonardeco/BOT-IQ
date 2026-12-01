@@ -50,6 +50,14 @@ export interface LiveSnapshot {
   updatedAt: string;
 }
 
+/** Velas cerradas reales por activo que el motor descarga para el backtester. */
+export interface CandleHistoryEntry {
+  pair: string;
+  timeframeSeconds: number;
+  candles: LiveSnapshot["candles"];
+  updatedAt: string;
+}
+
 // ==========================================
 // Better Auth Core Tables + Admin RBAC
 // ==========================================
@@ -190,6 +198,9 @@ export const botConfig = pgTable("bot_config", {
   ),
   lastHeartbeatAt: timestamp("last_heartbeat_at"),
   liveSnapshot: jsonb("live_snapshot").$type<LiveSnapshot>(),
+  candleHistory: jsonb("candle_history").$type<
+    Record<string, CandleHistoryEntry>
+  >(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 
