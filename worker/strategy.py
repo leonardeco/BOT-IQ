@@ -57,6 +57,81 @@ def calc_bollinger(
     return middle + std_mult * std, middle, middle - std_mult * std
 
 
+def calc_macd(
+    closes: List[float], fast: int = 12, slow: int = 26, signal: int = 9
+) -> Tuple[List[float], List[float]]:
+    """Devuelve (línea MACD, línea de señal) para toda la serie."""
+    ema_f = calc_ema(closes, fast)
+    ema_s = calc_ema(closes, slow)
+    macd_line = [f - s_ for f, s_ in zip(ema_f, ema_s)]
+    return macd_line, calc_ema(macd_line, signal)
+
+
+def calc_adx(
+    highs: List[float], lows: List[float], closes: List[float], period: int = 14
+) -> Optional[float]:
+    """ADX de Wilder. None si no hay velas suficientes (se necesitan 2*period + 1)."""
+    n = len(closes)
+    if n < 2 * period + 1:
+        return None
+    trs: List[float] = []
+    pdms: List[float] = []
+    mdms: List[float] = []
+    for i in range(1, n):
+        up = highs[i] - highs[i - 1]
+        down = lows[i - 1] - lows[i]
+        pdms.append(up if (up > down and up > 0) else 0.0)
+        mdms.append(down if (down > up and down > 0) else 0.0)
+        trs.append(max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1])))
+
+    sm_tr = sum(trs[:period])
+    sm_p = sum(pdms[:period])
+    sm_m = sum(mdms[:period])
+    dxs: List[float] = []
+
+    def dx_of(tr: float, p_: float, m_: float) -> float:
+        if tr <= 0:
+            return 0.0
+        pdi = 100.0 * p_ / tr
+        mdi = 100.0 * m_ / tr
+        total = pdi + mdi
+        return 0.0 if total == 0 else 100.0 * abs(pdi - mdi) / total
+
+    dxs.append(dx_of(sm_tr, sm_p, sm_m))
+    for i in range(period, len(trs)):
+        sm_tr = sm_tr - sm_tr / period + trs[i]
+        sm_p = sm_p - sm_p / period + pdms[i]
+        sm_m = sm_m - sm_m / period + mdms[i]
+        dxs.append(dx_of(sm_tr, sm_p, sm_m))
+
+    if len(dxs) < period:
+        return None
+    adx = sum(dxs[:period]) / period
+    for dx in dxs[period:]:
+        adx = (adx * (period - 1) + dx) / period
+    return adx
+
+
+def _adx_blocks(candles: List[Dict[str, float]], params: Dict[str, Any]) -> Optional[str]:
+    """Filtro ADX opcional para cualquier estrategia. Devuelve el motivo si bloquea la señal."""
+    mode = str(params.get("adxFilter", "off"))
+    if mode not in ("trend", "range"):
+        return None
+    period = int(params.get("adxPeriod", 14))
+    threshold = float(params.get("adxThreshold", 25))
+    highs = [float(c.get("max", c.get("high", c["close"]))) for c in candles]
+    lows = [float(c.get("min", c.get("low", c["close"]))) for c in candles]
+    closes = [float(c["close"]) for c in candles]
+    adx = calc_adx(highs, lows, closes, period)
+    if adx is None:
+        return "Filtro ADX: velas insuficientes"
+    if mode == "trend" and adx < threshold:
+        return f"Filtro ADX: sin tendencia (ADX {adx:.1f} < {threshold:g})"
+    if mode == "range" and adx >= threshold:
+        return f"Filtro ADX: tendencia fuerte (ADX {adx:.1f} >= {threshold:g})"
+    return None
+
+
 def analyze_candles(
     candles: List[Dict[str, float]],
     strategy: str,
@@ -65,7 +140,21 @@ def analyze_candles(
     """
     Expects closed candles with keys: open, close, min (or low), max (or high).
     Returns (signal: 'CALL'|'PUT'|None, reason: str, snapshot: dict).
+    Las reglas deben coincidir con src/lib/indicators.ts (ver scripts/parity).
     """
+    sig, reason, snapshot = _raw_signal(candles, strategy, params)
+    if sig:
+        blocked = _adx_blocks(candles, params)
+        if blocked:
+            return None, blocked, snapshot
+    return sig, reason, snapshot
+
+
+def _raw_signal(
+    candles: List[Dict[str, float]],
+    strategy: str,
+    params: Dict[str, Any],
+) -> Tuple[Optional[str], str, Dict[str, Any]]:
     if len(candles) < 25:
         return None, "Recopilando velas históricas...", {}
 
@@ -133,6 +222,42 @@ def analyze_candles(
             snapshot["reason"] = reason
             return "PUT", reason, snapshot
         return None, f"Esperando alineación EMAs (RSI={rsi:.1f})", snapshot
+
+    if strategy == "macd":
+        macd_line, signal_line = calc_macd(
+            closes,
+            int(params.get("macdFast", 12)),
+            int(params.get("macdSlow", 26)),
+            int(params.get("macdSignal", 9)),
+        )
+        m_now, m_prev = macd_line[-1], macd_line[-2]
+        s_now, s_prev = signal_line[-1], signal_line[-2]
+        if m_prev <= s_prev and m_now > s_now and rsi < 70:
+            reason = f"MACD cruza al alza su señal + RSI={rsi:.1f}"
+            snapshot["reason"] = reason
+            return "CALL", reason, snapshot
+        if m_prev >= s_prev and m_now < s_now and rsi > 30:
+            reason = f"MACD cruza a la baja su señal + RSI={rsi:.1f}"
+            snapshot["reason"] = reason
+            return "PUT", reason, snapshot
+        return None, f"Esperando cruce MACD (RSI={rsi:.1f})", snapshot
+
+    if strategy == "donchian":
+        period = int(params.get("donchianPeriod", 20))
+        prev = candles[-period - 1 : -1]
+        if len(prev) < period:
+            return None, "Velas insuficientes para el canal Donchian", snapshot
+        upper = max(float(c.get("max", c.get("high", c["close"]))) for c in prev)
+        lower = min(float(c.get("min", c.get("low", c["close"]))) for c in prev)
+        if last_close > upper:
+            reason = f"Ruptura Donchian({period}) al alza: cierre {last_close:.5f} > máximo {upper:.5f}"
+            snapshot["reason"] = reason
+            return "CALL", reason, snapshot
+        if last_close < lower:
+            reason = f"Ruptura Donchian({period}) a la baja: cierre {last_close:.5f} < mínimo {lower:.5f}"
+            snapshot["reason"] = reason
+            return "PUT", reason, snapshot
+        return None, f"Precio dentro del canal Donchian({period})", snapshot
 
     if strategy == "mhi":
         last3 = candles[-3:]

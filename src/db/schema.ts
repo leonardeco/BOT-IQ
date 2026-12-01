@@ -16,6 +16,16 @@ export interface StrategyParams {
   rsiOverbought: number;
   emaFast: number;
   emaSlow: number;
+  // MACD (estrategia "macd")
+  macdFast?: number;
+  macdSlow?: number;
+  macdSignal?: number;
+  // Canal Donchian (estrategia "donchian")
+  donchianPeriod?: number;
+  // Filtro ADX aplicable a cualquier estrategia
+  adxFilter?: "off" | "trend" | "range";
+  adxPeriod?: number;
+  adxThreshold?: number;
 }
 
 export interface IndicatorsSnapshot {

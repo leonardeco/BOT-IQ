@@ -23,23 +23,34 @@ import {
 const [candlesPath, pyPath] = process.argv.slice(2);
 const candles: Candle[] = JSON.parse(readFileSync(candlesPath, "utf-8"));
 const py: Record<string, (string | null)[]> = JSON.parse(readFileSync(pyPath, "utf-8"));
-const params = { bbPeriod: 20, bbStd: 2.0, rsiPeriod: 14, rsiOversold: 30, rsiOverbought: 70, emaFast: 9, emaSlow: 21 };
+import type { StrategyParams } from "../../src/db/schema";
+
+const params: StrategyParams = { bbPeriod: 20, bbStd: 2.0, rsiPeriod: 14, rsiOversold: 30, rsiOverbought: 70, emaFast: 9, emaSlow: 21 };
+const FILTERS: Record<string, Partial<StrategyParams>> = {
+  "": {},
+  "+adx_trend": { adxFilter: "trend", adxThreshold: 25 },
+  "+adx_range": { adxFilter: "range", adxThreshold: 20 },
+};
+const STRATEGIES = ["bollinger_rsi", "ema_rsi", "mhi", "confluence", "macd", "donchian"];
 
 let failures = 0;
-for (const strategy of Object.keys(py)) {
+for (const key of Object.keys(py)) {
+  const suffix = Object.keys(FILTERS).find((f) => f && key.endsWith(f)) ?? "";
+  const strategy = suffix ? key.slice(0, -suffix.length) : key;
+  const p2 = { ...params, ...FILTERS[suffix] };
   let mismatches = 0;
   let signals = 0;
   for (let i = 60; i < candles.length; i++) {
     const window = candles.slice(Math.max(0, i - 150 + 1), i + 1);
-    const ts = analyzeCandles(window, strategy, params).signal;
-    const p = py[strategy][i - 60];
+    const ts = analyzeCandles(window, strategy, p2).signal;
+    const p = py[key][i - 60];
     if (ts) signals++;
     if (ts !== p) {
       mismatches++;
-      if (mismatches <= 3) console.log(`  ${strategy} vela ${i}: panel=${ts} motor=${p}`);
+      if (mismatches <= 3) console.log(`  ${key} vela ${i}: panel=${ts} motor=${p}`);
     }
   }
-  console.log(`${mismatches === 0 ? "OK " : "FALLO"} paridad ${strategy}: ${signals} señales, ${mismatches} diferencias`);
+  console.log(`${mismatches === 0 ? "OK " : "FALLO"} paridad ${key}: ${signals} señales, ${mismatches} diferencias`);
   if (mismatches) failures++;
 }
 
@@ -56,7 +67,7 @@ for (const [name, ok] of checks) {
 }
 
 // Paseo aleatorio: no debe declarar ventaja
-for (const strategy of ["bollinger_rsi", "ema_rsi", "mhi", "confluence"]) {
+for (const strategy of STRATEGIES) {
   for (const optimize of [false, true]) {
     const t0 = Date.now();
     const split = outOfSampleTest(candles, strategy, params, 1, 85, optimize);

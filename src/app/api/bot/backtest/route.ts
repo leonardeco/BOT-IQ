@@ -18,7 +18,7 @@ import {
 import { getOrCreateBotConfig } from "../state/route";
 
 const MIN_REAL_CANDLES = 300;
-const STRATEGIES = new Set(["bollinger_rsi", "ema_rsi", "mhi", "confluence"]);
+const STRATEGIES = new Set(["bollinger_rsi", "ema_rsi", "mhi", "confluence", "macd", "donchian"]);
 
 export async function POST(request: NextRequest) {
   const session = await auth.api.getSession({ headers: await headers() });

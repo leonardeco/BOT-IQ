@@ -68,7 +68,22 @@ const STRATEGY_LABELS: Record<string, string> = {
   ema_rsi: "Cruce EMAs + RSI",
   mhi: "MHI + Anti-Doji",
   confluence: "Confluencia VIP",
+  macd: "MACD (cruce de señal)",
+  donchian: "Ruptura Donchian",
 };
+
+/** Texto con los parámetros que usa cada estrategia (para el resultado de la optimización). */
+function describeParams(strategy: string, p: StrategyParams): string {
+  const adx =
+    p.adxFilter && p.adxFilter !== "off"
+      ? ` · filtro ADX ${p.adxFilter === "trend" ? "≥" : "<"} ${p.adxThreshold ?? 25}`
+      : "";
+  if (strategy === "macd") return `MACD ${p.macdFast ?? 12}/${p.macdSlow ?? 26}/${p.macdSignal ?? 9}${adx}`;
+  if (strategy === "donchian") return `Donchian ${p.donchianPeriod ?? 20} velas${adx}`;
+  if (strategy === "ema_rsi") return `EMA ${p.emaFast}/${p.emaSlow}, RSI ${p.rsiPeriod}${adx}`;
+  if (strategy === "mhi") return `RSI ${p.rsiPeriod}${adx}`;
+  return `BB ${p.bbStd}σ, RSI ${p.rsiPeriod} (${p.rsiOversold}/${p.rsiOverbought})${adx}`;
+}
 
 const VERDICT_STYLE: Record<LabResult["verdict"]["level"], string> = {
   promising: "bg-emerald-500/10 border-emerald-500/40 text-emerald-200",
@@ -332,7 +347,7 @@ export function BacktestLab({
                 </table>
                 <p className="px-3 py-2 text-[11px] text-slate-500 border-t border-slate-800">
                   {r.optimization.enabled
-                    ? `Se probaron ${r.optimization.combosTested} combinaciones en el tramo de ajuste y la mejor se aplicó a datos nuevos. Elegidos: BB ${r.optimization.params.bbStd}σ, RSI ${r.optimization.params.rsiPeriod} (${r.optimization.params.rsiOversold}/${r.optimization.params.rsiOverbought}), EMA ${r.optimization.params.emaFast}/${r.optimization.params.emaSlow}. Fíate del resultado en datos nuevos.`
+                    ? `Se probaron ${r.optimization.combosTested} combinaciones en el tramo de ajuste y la mejor se aplicó a datos nuevos. Elegidos: ${describeParams(r.strategy, r.optimization.params)}. Fíate del resultado en datos nuevos.`
                     : "Mismos parámetros en ambos tramos. Si los aciertos cambian mucho entre tramos, el resultado es inestable."}
                 </p>
               </div>

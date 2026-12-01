@@ -262,6 +262,12 @@ export function parameterGrid(strategy: string, base: StrategyParams): StrategyP
     }
   } else if (strategy === "mhi") {
     for (const rsiPeriod of [7, 14, 21]) grid.push({ ...base, rsiPeriod });
+  } else if (strategy === "macd") {
+    for (const [macdFast, macdSlow, macdSignal] of [[12, 26, 9], [8, 21, 5], [5, 35, 5], [19, 39, 9]]) {
+      grid.push({ ...base, macdFast, macdSlow, macdSignal });
+    }
+  } else if (strategy === "donchian") {
+    for (const donchianPeriod of [10, 15, 20, 30, 55]) grid.push({ ...base, donchianPeriod });
   } else {
     for (const bbStd of [1.8, 2.0, 2.2, 2.5]) {
       for (const [os, ob] of [[25, 75], [30, 70], [35, 65]]) {

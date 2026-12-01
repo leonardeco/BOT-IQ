@@ -1351,7 +1351,123 @@ export function TradingDashboard({
                       <option value="confluence">
                         Confluencia VIP (BB + Mecha + RSI)
                       </option>
+                      <option value="macd">
+                        MACD: cruce con su señal (Tendencia)
+                      </option>
+                      <option value="donchian">
+                        Ruptura de Canal Donchian (Impulso)
+                      </option>
                     </select>
+                  </div>
+
+                  {form.strategy === "macd" && (
+                    <div className="grid grid-cols-3 gap-2">
+                      {([
+                        ["macdFast", "MACD rápida", 12, 2, 50],
+                        ["macdSlow", "MACD lenta", 26, 5, 100],
+                        ["macdSignal", "Señal", 9, 2, 30],
+                      ] as const).map(([key, label, def, min, max]) => (
+                        <label key={key} className="text-[11px] text-slate-400 space-y-1">
+                          <span>{label}</span>
+                          <input
+                            type="number"
+                            min={min}
+                            max={max}
+                            value={form.strategyParams[key] ?? def}
+                            onChange={(e) =>
+                              setForm({
+                                ...form,
+                                strategyParams: {
+                                  ...form.strategyParams,
+                                  [key]: Math.max(min, Math.min(max, Number(e.target.value) || def)),
+                                },
+                              })
+                            }
+                            className="w-full px-2.5 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs text-slate-100"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  )}
+
+                  {form.strategy === "donchian" && (
+                    <label className="block text-[11px] text-slate-400 space-y-1">
+                      <span>Velas del canal (rompe el máximo/mínimo de las últimas N)</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={100}
+                        value={form.strategyParams.donchianPeriod ?? 20}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            strategyParams: {
+                              ...form.strategyParams,
+                              donchianPeriod: Math.max(5, Math.min(100, Number(e.target.value) || 20)),
+                            },
+                          })
+                        }
+                        className="w-full px-2.5 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs text-slate-100"
+                      />
+                    </label>
+                  )}
+
+                  <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-300">
+                        Filtro ADX (fuerza de tendencia)
+                      </span>
+                      <select
+                        value={form.strategyParams.adxFilter ?? "off"}
+                        onChange={(e) =>
+                          setForm({
+                            ...form,
+                            strategyParams: {
+                              ...form.strategyParams,
+                              adxFilter: e.target.value as "off" | "trend" | "range",
+                            },
+                          })
+                        }
+                        className="px-2 py-1.5 rounded-lg bg-[#0f1626] border border-slate-700 text-base sm:text-xs text-slate-100"
+                      >
+                        <option value="off">Desactivado</option>
+                        <option value="trend">Solo con tendencia (ADX ≥ umbral)</option>
+                        <option value="range">Solo en rango (ADX &lt; umbral)</option>
+                      </select>
+                    </div>
+                    {(form.strategyParams.adxFilter ?? "off") !== "off" && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {([
+                          ["adxThreshold", "Umbral", 25, 10, 50],
+                          ["adxPeriod", "Periodo", 14, 5, 50],
+                        ] as const).map(([key, label, def, min, max]) => (
+                          <label key={key} className="text-[11px] text-slate-400 space-y-1">
+                            <span>{label}</span>
+                            <input
+                              type="number"
+                              min={min}
+                              max={max}
+                              value={form.strategyParams[key] ?? def}
+                              onChange={(e) =>
+                                setForm({
+                                  ...form,
+                                  strategyParams: {
+                                    ...form.strategyParams,
+                                    [key]: Math.max(min, Math.min(max, Number(e.target.value) || def)),
+                                  },
+                                })
+                              }
+                              className="w-full px-2.5 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs text-slate-100"
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    )}
+                    <p className="text-[10px] text-slate-500 leading-relaxed">
+                      Se aplica a cualquier estrategia: descarta las señales cuando el mercado no
+                      cumple la condición elegida. «Tendencia» suele ir con MACD, EMAs o Donchian y
+                      «rango» con Bollinger o Confluencia. Compruébalo en el Laboratorio.
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-3 gap-2">

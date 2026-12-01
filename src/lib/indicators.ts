@@ -84,7 +84,94 @@ export function calcBollingerBands(
   };
 }
 
+/** Línea MACD y su señal para toda la serie (igual que calc_macd en worker/strategy.py). */
+export function calcMACD(
+  closes: number[],
+  fast = 12,
+  slow = 26,
+  signal = 9
+): { macd: number[]; signal: number[] } {
+  const emaF = calcEMA(closes, fast);
+  const emaS = calcEMA(closes, slow);
+  const macd = emaF.map((f, i) => f - emaS[i]);
+  return { macd, signal: calcEMA(macd, signal) };
+}
+
+/** ADX de Wilder (igual que calc_adx en Python). null si faltan velas (2*period + 1). */
+export function calcADX(candles: Candle[], period = 14): number | null {
+  const n = candles.length;
+  if (n < 2 * period + 1) return null;
+  const trs: number[] = [];
+  const pdms: number[] = [];
+  const mdms: number[] = [];
+  for (let i = 1; i < n; i++) {
+    const up = candles[i].high - candles[i - 1].high;
+    const down = candles[i - 1].low - candles[i].low;
+    pdms.push(up > down && up > 0 ? up : 0);
+    mdms.push(down > up && down > 0 ? down : 0);
+    trs.push(
+      Math.max(
+        candles[i].high - candles[i].low,
+        Math.abs(candles[i].high - candles[i - 1].close),
+        Math.abs(candles[i].low - candles[i - 1].close)
+      )
+    );
+  }
+  const sum = (arr: number[]) => arr.reduce((acc, v) => acc + v, 0);
+  let smTr = sum(trs.slice(0, period));
+  let smP = sum(pdms.slice(0, period));
+  let smM = sum(mdms.slice(0, period));
+  const dxOf = (tr: number, p: number, m: number) => {
+    if (tr <= 0) return 0;
+    const pdi = (100 * p) / tr;
+    const mdi = (100 * m) / tr;
+    const total = pdi + mdi;
+    return total === 0 ? 0 : (100 * Math.abs(pdi - mdi)) / total;
+  };
+  const dxs: number[] = [dxOf(smTr, smP, smM)];
+  for (let i = period; i < trs.length; i++) {
+    smTr = smTr - smTr / period + trs[i];
+    smP = smP - smP / period + pdms[i];
+    smM = smM - smM / period + mdms[i];
+    dxs.push(dxOf(smTr, smP, smM));
+  }
+  if (dxs.length < period) return null;
+  let adx = sum(dxs.slice(0, period)) / period;
+  for (const dx of dxs.slice(period)) adx = (adx * (period - 1) + dx) / period;
+  return adx;
+}
+
+/** Filtro ADX opcional. Devuelve el motivo si bloquea la señal; null si la deja pasar. */
+function adxBlocks(candles: Candle[], params: StrategyParams): string | null {
+  const mode = params.adxFilter ?? "off";
+  if (mode !== "trend" && mode !== "range") return null;
+  const period = params.adxPeriod ?? 14;
+  const threshold = params.adxThreshold ?? 25;
+  const adx = calcADX(candles, period);
+  if (adx === null) return "Filtro ADX: velas insuficientes";
+  if (mode === "trend" && adx < threshold)
+    return `Filtro ADX: sin tendencia (ADX ${adx.toFixed(1)} < ${threshold})`;
+  if (mode === "range" && adx >= threshold)
+    return `Filtro ADX: tendencia fuerte (ADX ${adx.toFixed(1)} >= ${threshold})`;
+  return null;
+}
+
 export function analyzeCandles(
+  candles: Candle[],
+  strategy: string,
+  params: StrategyParams
+): SignalAnalysis {
+  const result = rawAnalyze(candles, strategy, params);
+  if (result.signal) {
+    const blocked = adxBlocks(candles, params);
+    if (blocked) {
+      return { ...result, signal: null, setupState: "SCANNING", confidence: 30, reason: blocked };
+    }
+  }
+  return result;
+}
+
+function rawAnalyze(
   candles: Candle[],
   strategy: string,
   params: StrategyParams
@@ -233,6 +320,70 @@ export function analyzeCandles(
       setupState: "SCANNING",
       confidence: 40,
       reason: `Monitoreando cruce/pullback de EMAs (RSI=${snapshot.rsi})`,
+      indicators: snapshot,
+    };
+  }
+
+  // 3a. MACD: cruce de la línea MACD con su señal
+  if (strategy === "macd") {
+    const { macd, signal } = calcMACD(
+      closes,
+      params.macdFast ?? 12,
+      params.macdSlow ?? 26,
+      params.macdSignal ?? 9
+    );
+    const mNow = macd[macd.length - 1];
+    const mPrev = macd[macd.length - 2];
+    const sNow = signal[signal.length - 1];
+    const sPrev = signal[signal.length - 2];
+    if (mPrev <= sPrev && mNow > sNow && rsi < 70) {
+      const reason = `¡ENTRADA CALL (SUBE)! MACD cruza al alza su señal + RSI=${snapshot.rsi}`;
+      return { signal: "CALL", setupState: "ENTER_NOW", confidence: 82, reason, indicators: { ...snapshot, reason } };
+    }
+    if (mPrev >= sPrev && mNow < sNow && rsi > 30) {
+      const reason = `¡ENTRADA PUT (BAJA)! MACD cruza a la baja su señal + RSI=${snapshot.rsi}`;
+      return { signal: "PUT", setupState: "ENTER_NOW", confidence: 82, reason, indicators: { ...snapshot, reason } };
+    }
+    const gap = Math.abs(mNow - sNow);
+    const prevGap = Math.abs(mPrev - sPrev);
+    return {
+      signal: null,
+      setupState: gap < prevGap * 0.35 ? "PREPARE" : "SCANNING",
+      confidence: gap < prevGap * 0.35 ? 60 : 38,
+      reason:
+        gap < prevGap * 0.35
+          ? "Pre-alerta: MACD muy cerca de cruzar su señal. ¡Atento al cierre!"
+          : `Esperando cruce MACD (RSI=${snapshot.rsi})`,
+      indicators: snapshot,
+    };
+  }
+
+  // 3b. Ruptura del canal Donchian (máximo/mínimo de las N velas anteriores)
+  if (strategy === "donchian") {
+    const period = params.donchianPeriod ?? 20;
+    const prev = candles.slice(-period - 1, -1);
+    if (prev.length < period) {
+      return { signal: null, setupState: "SCANNING", confidence: 0, reason: "Velas insuficientes para el canal Donchian", indicators: snapshot };
+    }
+    const upper = Math.max(...prev.map((c) => c.high));
+    const lower = Math.min(...prev.map((c) => c.low));
+    if (lastCandle.close > upper) {
+      const reason = `¡ENTRADA CALL (SUBE)! Ruptura Donchian(${period}) al alza sobre ${upper.toFixed(decimals)}`;
+      return { signal: "CALL", setupState: "ENTER_NOW", confidence: 80, reason, indicators: { ...snapshot, reason } };
+    }
+    if (lastCandle.close < lower) {
+      const reason = `¡ENTRADA PUT (BAJA)! Ruptura Donchian(${period}) a la baja bajo ${lower.toFixed(decimals)}`;
+      return { signal: "PUT", setupState: "ENTER_NOW", confidence: 80, reason, indicators: { ...snapshot, reason } };
+    }
+    const width = Math.max(upper - lower, 1e-9);
+    const nearEdge = (upper - lastCandle.close) / width <= 0.1 || (lastCandle.close - lower) / width <= 0.1;
+    return {
+      signal: null,
+      setupState: nearEdge ? "PREPARE" : "SCANNING",
+      confidence: nearEdge ? 60 : 36,
+      reason: nearEdge
+        ? `Pre-alerta: precio pegado al borde del canal Donchian(${period}). ¡Atento a la ruptura!`
+        : `Precio dentro del canal Donchian(${period})`,
       indicators: snapshot,
     };
   }
