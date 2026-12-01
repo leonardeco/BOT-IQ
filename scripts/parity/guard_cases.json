@@ -1,0 +1,14 @@
+[
+  { "name": "sin controles: opera", "cfg": { "max": 0, "hs": 0, "he": 0, "tz": 300, "dd": 0 }, "st": { "now": 1764567600, "today": 99, "paused": null, "bal": 50, "peak": 100 }, "expect": "trade" },
+  { "name": "límite diario alcanzado", "cfg": { "max": 10, "hs": 0, "he": 0, "tz": 300, "dd": 0 }, "st": { "now": 1764567600, "today": 10, "paused": null, "bal": 100, "peak": 100 }, "expect": "wait" },
+  { "name": "límite diario no alcanzado", "cfg": { "max": 10, "hs": 0, "he": 0, "tz": 300, "dd": 0 }, "st": { "now": 1764567600, "today": 9, "paused": null, "bal": 100, "peak": 100 }, "expect": "trade" },
+  { "name": "pausa activa", "cfg": { "max": 0, "hs": 0, "he": 0, "tz": 300, "dd": 0 }, "st": { "now": 1764567600, "today": 0, "paused": 1764568200, "bal": 100, "peak": 100 }, "expect": "wait" },
+  { "name": "pausa vencida", "cfg": { "max": 0, "hs": 0, "he": 0, "tz": 300, "dd": 0 }, "st": { "now": 1764567600, "today": 0, "paused": 1764567000, "bal": 100, "peak": 100 }, "expect": "trade" },
+  { "name": "horario 8-17, 05:40 UTC-5 = 00:40 local: fuera", "cfg": { "max": 0, "hs": 8, "he": 17, "tz": 300, "dd": 0 }, "st": { "now": 1764567600, "today": 0, "paused": null, "bal": 100, "peak": 100 }, "expect": "wait" },
+  { "name": "horario 22-02 (cruza medianoche), 00:40 local: dentro", "cfg": { "max": 0, "hs": 22, "he": 2, "tz": 300, "dd": 0 }, "st": { "now": 1764567600, "today": 0, "paused": null, "bal": 100, "peak": 100 }, "expect": "trade" },
+  { "name": "horario 0-1, 00:40 local: dentro", "cfg": { "max": 0, "hs": 0, "he": 1, "tz": 300, "dd": 0 }, "st": { "now": 1764567600, "today": 0, "paused": null, "bal": 100, "peak": 100 }, "expect": "trade" },
+  { "name": "caída 20% con tope 15%: detiene", "cfg": { "max": 0, "hs": 0, "he": 0, "tz": 300, "dd": 15 }, "st": { "now": 1764567600, "today": 0, "paused": null, "bal": 80, "peak": 100 }, "expect": "stop" },
+  { "name": "caída 10% con tope 15%: opera", "cfg": { "max": 0, "hs": 0, "he": 0, "tz": 300, "dd": 15 }, "st": { "now": 1764567600, "today": 0, "paused": null, "bal": 90, "peak": 100 }, "expect": "trade" },
+  { "name": "tope de caída tiene prioridad sobre la pausa", "cfg": { "max": 0, "hs": 0, "he": 0, "tz": 300, "dd": 10 }, "st": { "now": 1764567600, "today": 0, "paused": 1764568200, "bal": 85, "peak": 100 }, "expect": "stop" },
+  { "name": "zona horaria positiva (UTC+2 = -120), 07:40 local, horario 7-9", "cfg": { "max": 0, "hs": 7, "he": 9, "tz": -120, "dd": 0 }, "st": { "now": 1764567600, "today": 0, "paused": null, "bal": 100, "peak": 100 }, "expect": "trade" }
+]

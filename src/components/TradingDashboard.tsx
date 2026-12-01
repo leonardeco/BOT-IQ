@@ -84,6 +84,24 @@ interface BotConfigDTO {
   workerStatus: string;
   workerMessage: string | null;
   lastHeartbeatAt: string | null;
+  maxTradesPerDay: number;
+  lossStreakPause: number;
+  pauseMinutes: number;
+  tradingHoursStart: number;
+  tradingHoursEnd: number;
+  tzOffsetMinutes: number;
+  maxDrawdownPct: number;
+}
+
+interface RiskGuardsDTO {
+  accountType: string;
+  tradesToday: number;
+  maxTradesPerDay: number;
+  pausedUntil: string | null;
+  inTradingHours: boolean;
+  peakBalance: number;
+  drawdownPct: number;
+  decision: { allowed: boolean; action: "trade" | "wait" | "stop"; reason?: string };
 }
 
 interface RadarItem {
@@ -133,6 +151,7 @@ interface DashboardStateResponse {
     riskPreview: RiskDecision;
   };
   connection: ConnectionInfo;
+  riskGuards: RiskGuardsDTO;
   marketPreview: {
     dataSource: "iq_live" | "simulated";
     pair: string;
@@ -433,7 +452,10 @@ export function TradingDashboard({
 
       // Auto-save any pending form changes before starting the bot
       if (nextRunning) {
-        const savePayload: Record<string, unknown> = { ...form };
+        const savePayload: Record<string, unknown> = {
+          ...form,
+          tzOffsetMinutes: new Date().getTimezoneOffset(),
+        };
         if (iqPasswordInput.trim().length > 0) {
           savePayload.iqPassword = iqPasswordInput.trim();
         }
@@ -516,6 +538,20 @@ export function TradingDashboard({
     await fetchState(false);
   }
 
+  async function handleGuardAction(action: "clear_pause" | "reset_peak") {
+    const res = await fetch("/api/bot/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action }),
+    });
+    if (!res.ok) {
+      notify("err", "No se pudo aplicar el cambio.");
+      return;
+    }
+    notify("ok", action === "clear_pause" ? "Pausa cancelada." : "Saldo máximo reiniciado.");
+    await fetchState(false);
+  }
+
   async function handleSubmit2fa(code: string): Promise<boolean> {
     const res = await fetch("/api/bot/config", {
       method: "POST",
@@ -546,6 +582,7 @@ export function TradingDashboard({
     try {
       const payload: Record<string, unknown> = {
         ...form,
+        tzOffsetMinutes: new Date().getTimezoneOffset(),
       };
       if (iqPasswordInput.trim().length > 0) {
         payload.iqPassword = iqPasswordInput.trim();
@@ -1682,6 +1719,109 @@ export function TradingDashboard({
                         className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
                       />
                     </div>
+                  </div>
+
+                  {/* Controles de riesgo adicionales */}
+                  <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                        <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                        Controles de riesgo
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                          data.riskGuards.decision.action === "trade"
+                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                            : data.riskGuards.decision.action === "wait"
+                              ? "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                              : "bg-red-500/15 border-red-500/40 text-red-300"
+                        }`}
+                      >
+                        {data.riskGuards.decision.action === "trade"
+                          ? "Puede operar"
+                          : data.riskGuards.decision.action === "wait"
+                            ? "En espera"
+                            : "Detenido"}
+                      </span>
+                    </div>
+
+                    {data.riskGuards.decision.reason && (
+                      <p className="text-[11px] text-amber-200">{data.riskGuards.decision.reason}</p>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="text-[11px] text-slate-400 space-y-1">
+                        <span>Máx. operaciones por día (0 = sin límite)</span>
+                        <input type="number" min={0} max={500} value={form.maxTradesPerDay}
+                          onChange={(e) => setForm({ ...form, maxTradesPerDay: Number(e.target.value) })}
+                          className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs" />
+                        <span className="block text-[10px] text-slate-500">
+                          Hoy: {data.riskGuards.tradesToday}
+                          {form.maxTradesPerDay > 0 ? ` / ${form.maxTradesPerDay}` : ""} ({data.riskGuards.accountType})
+                        </span>
+                      </label>
+                      <label className="text-[11px] text-slate-400 space-y-1">
+                        <span>Tope de caída total % (0 = sin tope)</span>
+                        <input type="number" min={0} max={90} step={0.5} value={form.maxDrawdownPct}
+                          onChange={(e) => setForm({ ...form, maxDrawdownPct: Number(e.target.value) })}
+                          className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs" />
+                        <span className="block text-[10px] text-slate-500">
+                          Caída actual: {data.riskGuards.drawdownPct}% desde {data.riskGuards.peakBalance.toFixed(2)}
+                        </span>
+                      </label>
+                      <label className="text-[11px] text-slate-400 space-y-1">
+                        <span>Pausar tras N pérdidas seguidas (0 = no)</span>
+                        <input type="number" min={0} max={20} value={form.lossStreakPause}
+                          onChange={(e) => setForm({ ...form, lossStreakPause: Number(e.target.value) })}
+                          className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs" />
+                      </label>
+                      <label className="text-[11px] text-slate-400 space-y-1">
+                        <span>Duración de la pausa (min)</span>
+                        <input type="number" min={1} max={1440} value={form.pauseMinutes}
+                          onChange={(e) => setForm({ ...form, pauseMinutes: Number(e.target.value) })}
+                          className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs" />
+                      </label>
+                      <label className="text-[11px] text-slate-400 space-y-1">
+                        <span>Operar desde (hora local)</span>
+                        <select value={form.tradingHoursStart}
+                          onChange={(e) => setForm({ ...form, tradingHoursStart: Number(e.target.value) })}
+                          className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs">
+                          {Array.from({ length: 24 }, (_, h) => (
+                            <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="text-[11px] text-slate-400 space-y-1">
+                        <span>Hasta (igual = todo el día)</span>
+                        <select value={form.tradingHoursEnd}
+                          onChange={(e) => setForm({ ...form, tradingHoursEnd: Number(e.target.value) })}
+                          className="w-full px-3 py-2 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs">
+                          {Array.from({ length: 24 }, (_, h) => (
+                            <option key={h} value={h}>{String(h).padStart(2, "0")}:00</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      {data.riskGuards.pausedUntil && (
+                        <button type="button" onClick={() => handleGuardAction("clear_pause")}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200">
+                          Reanudar ahora (pausa hasta {new Date(data.riskGuards.pausedUntil).toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" })})
+                        </button>
+                      )}
+                      {form.maxDrawdownPct > 0 && (
+                        <button type="button" onClick={() => handleGuardAction("reset_peak")}
+                          className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-semibold text-slate-200">
+                          Tomar saldo actual como máximo
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-500 leading-relaxed">
+                      La pausa por racha también reinicia la martingala. El tope de caída se mide desde el
+                      saldo más alto de esta cuenta y, si se alcanza, apaga el bot. Se aplican igual en el
+                      motor de IQ Option y en el simulador. Pulsa «Guardar Configuración» para aplicarlos.
+                    </p>
                   </div>
 
                   <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800 text-xs space-y-2">

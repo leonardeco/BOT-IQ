@@ -1,11 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { headers } from "next/headers";
-import { desc, eq } from "drizzle-orm";
+import { and, count, desc, eq, gte } from "drizzle-orm";
 import crypto from "node:crypto";
 import { auth } from "@/lib/auth";
 import { getDb } from "@/db";
 import { botConfig, candleHistory, tradeLog } from "@/db/schema";
-import { evaluateRisk } from "@/lib/risk";
+import {
+  evaluateGuards,
+  evaluateRisk,
+  isWithinTradingHours,
+  localDayStartSec,
+  localHour,
+} from "@/lib/risk";
 import {
   analyzeCandles,
   generateDemoCandles,
@@ -194,6 +200,52 @@ export async function GET(request: NextRequest) {
     ageSec: Math.max(0, Math.round((now - new Date(h.updatedAt).getTime()) / 1000)),
   }));
 
+  // Estado de los controles de riesgo para la cuenta activa (simulador o IQ PRACTICE/REAL)
+  const guardAccount = isIqMode ? cfg.accountType : "CLOUD_DEMO";
+  const nowSec = Math.floor(now / 1000);
+  const [{ n: tradesToday }] = await db
+    .select({ n: count() })
+    .from(tradeLog)
+    .where(
+      and(
+        eq(tradeLog.userId, session.user.id),
+        eq(tradeLog.accountType, guardAccount),
+        gte(tradeLog.openedAt, new Date(localDayStartSec(nowSec, cfg.tzOffsetMinutes) * 1000))
+      )
+    );
+  const peakForAccount =
+    cfg.peakAccountType === guardAccount ? Math.max(cfg.peakBalance, cfg.currentBalance) : cfg.currentBalance;
+  const pausedUntilSec = cfg.pausedUntil
+    ? Math.floor(new Date(cfg.pausedUntil).getTime() / 1000)
+    : null;
+  const guardDecision = evaluateGuards(
+    {
+      maxTradesPerDay: cfg.maxTradesPerDay,
+      tradingHoursStart: cfg.tradingHoursStart,
+      tradingHoursEnd: cfg.tradingHoursEnd,
+      tzOffsetMinutes: cfg.tzOffsetMinutes,
+      maxDrawdownPct: cfg.maxDrawdownPct,
+    },
+    { nowSec, tradesToday, pausedUntilSec, balance: cfg.currentBalance, peakBalance: peakForAccount }
+  );
+  const riskGuards = {
+    accountType: guardAccount,
+    tradesToday,
+    maxTradesPerDay: cfg.maxTradesPerDay,
+    pausedUntil: pausedUntilSec && pausedUntilSec > nowSec ? new Date(pausedUntilSec * 1000).toISOString() : null,
+    inTradingHours: isWithinTradingHours(
+      localHour(nowSec, cfg.tzOffsetMinutes),
+      cfg.tradingHoursStart,
+      cfg.tradingHoursEnd
+    ),
+    peakBalance: Math.round(peakForAccount * 100) / 100,
+    drawdownPct:
+      peakForAccount > 0
+        ? Math.round(((peakForAccount - cfg.currentBalance) / peakForAccount) * 1000) / 10
+        : 0,
+    decision: guardDecision,
+  };
+
   const selectedPair =
     request.nextUrl.searchParams.get("pair") ||
     cfg.activePairs?.[0] ||
@@ -315,6 +367,7 @@ export async function GET(request: NextRequest) {
       balanceSource,
       historyPairs,
     },
+    riskGuards,
     stats: {
       totalTrades: closedTrades.length,
       openTrades: trades.filter((t) => t.status === "OPEN").length,

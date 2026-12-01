@@ -1,9 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, count, eq, gte } from "drizzle-orm";
 import crypto from "node:crypto";
 import { getDb } from "@/db";
 import { botConfig, tradeLog } from "@/db/schema";
-import { evaluateRisk } from "@/lib/risk";
+import {
+  evaluateGuards,
+  evaluateRisk,
+  localDayStartSec,
+  nextPeak,
+  pauseAfterLoss,
+} from "@/lib/risk";
 import { analyzeCandles, generateDemoCandles } from "@/lib/indicators";
 import { getOrCreateBotConfig } from "../state/route";
 import { getAuthenticatedUserWithRole } from "@/lib/admin";
@@ -52,6 +58,7 @@ export async function POST(request: NextRequest) {
   let consLosses = cfg.consecutiveLosses;
   let consWins = cfg.consecutiveWins;
   let lastWinProfit = cfg.lastWinProfit;
+  let pausedUntil: Date | null = null;
 
   // 1. Settle any OPEN trades whose expiration time has passed (in Demo quick-tick, > 18s or expired)
   const openTrades = await db
@@ -68,8 +75,9 @@ export async function POST(request: NextRequest) {
     const settleThresholdMs = Math.min(trade.expirationMinutes * 60 * 1000, 20000);
     if (ageMs >= settleThresholdMs || forceSignal) {
       const volatility = trade.entryPrice * 0.0011;
-      // Slight edge reflecting indicator confluence (~58% base win prob in demo)
-      const won = Math.random() < 0.58;
+      // Resultado simulado neutro (50 %): un sesgo a favor haría que cualquier estrategia
+      // pareciera ganadora en el simulador.
+      const won = Math.random() < 0.5;
       const move = (0.25 + Math.random() * 0.9) * volatility;
       const isCall = trade.direction === "CALL" || trade.direction === "BUY";
       const exitPrice =
@@ -94,6 +102,14 @@ export async function POST(request: NextRequest) {
         consLosses += 1;
         consWins = 0;
         lastWinProfit = 0;
+        const pause = pauseAfterLoss(
+          consLosses,
+          cfg.lossStreakPause,
+          cfg.pauseMinutes,
+          Math.floor(now.getTime() / 1000)
+        );
+        consLosses = pause.consecutiveLosses;
+        if (pause.pausedUntilSec !== null) pausedUntil = new Date(pause.pausedUntilSec * 1000);
       }
 
       const priceDecimals =
@@ -122,6 +138,9 @@ export async function POST(request: NextRequest) {
         consecutiveLosses: consLosses,
         consecutiveWins: consWins,
         lastWinProfit,
+        ...(pausedUntil ? { pausedUntil } : {}),
+        peakBalance: nextPeak(cfg.peakBalance, cfg.peakAccountType, balance, "CLOUD_DEMO"),
+        peakAccountType: "CLOUD_DEMO",
         lastHeartbeatAt: now,
         updatedAt: now,
       })
@@ -178,6 +197,50 @@ export async function POST(request: NextRequest) {
       pausedByRisk: true,
       reason: risk.reason,
     });
+  }
+
+  // 2b. Controles de riesgo adicionales (mismas reglas que el motor Python)
+  if (!forceSignal) {
+    const nowSec = Math.floor(now.getTime() / 1000);
+    const dayStart = new Date(localDayStartSec(nowSec, cfg.tzOffsetMinutes) * 1000);
+    const [{ n: tradesToday }] = await db
+      .select({ n: count() })
+      .from(tradeLog)
+      .where(
+        and(
+          eq(tradeLog.userId, session.user.id),
+          eq(tradeLog.accountType, "CLOUD_DEMO"),
+          gte(tradeLog.openedAt, dayStart)
+        )
+      );
+    const guard = evaluateGuards(
+      {
+        maxTradesPerDay: cfg.maxTradesPerDay,
+        tradingHoursStart: cfg.tradingHoursStart,
+        tradingHoursEnd: cfg.tradingHoursEnd,
+        tzOffsetMinutes: cfg.tzOffsetMinutes,
+        maxDrawdownPct: cfg.maxDrawdownPct,
+      },
+      {
+        nowSec,
+        tradesToday,
+        pausedUntilSec: cfg.pausedUntil ? Math.floor(new Date(cfg.pausedUntil).getTime() / 1000) : null,
+        balance: cfg.currentBalance,
+        peakBalance: cfg.peakAccountType === "CLOUD_DEMO" ? cfg.peakBalance : cfg.currentBalance,
+      }
+    );
+    if (!guard.allowed) {
+      await db
+        .update(botConfig)
+        .set({
+          ...(guard.action === "stop" ? { isRunning: false, workerStatus: "paused_risk" } : {}),
+          workerMessage: guard.reason,
+          lastHeartbeatAt: now,
+          updatedAt: now,
+        })
+        .where(eq(botConfig.userId, session.user.id));
+      return NextResponse.json({ ok: false, pausedByRisk: guard.action === "stop", reason: guard.reason });
+    }
   }
 
   // 3. Scan active pairs for strategy signal

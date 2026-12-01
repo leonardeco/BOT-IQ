@@ -203,6 +203,18 @@ export const botConfig = pgTable("bot_config", {
   ),
   lastHeartbeatAt: timestamp("last_heartbeat_at"),
   liveSnapshot: jsonb("live_snapshot").$type<LiveSnapshot>(),
+
+  // Controles de riesgo adicionales (ver src/lib/risk.ts y worker/risk.py)
+  maxTradesPerDay: integer("max_trades_per_day").notNull().default(0), // 0 = sin límite
+  lossStreakPause: integer("loss_streak_pause").notNull().default(0), // 0 = desactivado
+  pauseMinutes: integer("pause_minutes").notNull().default(30),
+  pausedUntil: timestamp("paused_until"),
+  tradingHoursStart: integer("trading_hours_start").notNull().default(0),
+  tradingHoursEnd: integer("trading_hours_end").notNull().default(0), // inicio == fin: todo el día
+  tzOffsetMinutes: integer("tz_offset_minutes").notNull().default(0),
+  maxDrawdownPct: doublePrecision("max_drawdown_pct").notNull().default(0), // 0 = sin tope
+  peakBalance: doublePrecision("peak_balance").notNull().default(0),
+  peakAccountType: text("peak_account_type"),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 

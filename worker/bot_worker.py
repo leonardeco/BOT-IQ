@@ -35,7 +35,16 @@ from psycopg.rows import dict_row
 
 from crypto_utils import decrypt_secret
 from iq_connector import IQOptionAdapter, normalize_candle
-from risk import RiskInput, evaluate_risk
+from risk import (
+    GuardConfig,
+    GuardState,
+    RiskInput,
+    evaluate_guards,
+    evaluate_risk,
+    local_day_start_sec,
+    next_peak,
+    pause_after_loss,
+)
 from strategy import analyze_candles
 
 logging.basicConfig(
@@ -365,6 +374,56 @@ def maybe_store_history(cur, conn, sess: UserSession, cfg: Dict[str, Any]) -> No
         logger.info("Historial real %s: %d velas guardadas.", asset, len(candles))
 
 
+def _to_epoch(value: Any) -> Optional[float]:
+    """timestamp sin zona (guardado en UTC) -> segundos Unix."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.timestamp()
+
+
+def update_peak(cur, conn, cfg: Dict[str, Any], balance: float) -> float:
+    """Saldo máximo por cuenta (base del tope de caída total)."""
+    peak = next_peak(
+        float(cfg.get("peak_balance") or 0), cfg.get("peak_account_type"), balance, cfg["account_type"]
+    )
+    if peak != float(cfg.get("peak_balance") or 0) or cfg.get("peak_account_type") != cfg["account_type"]:
+        update_config(cur, cfg["user_id"], peak_balance=peak, peak_account_type=cfg["account_type"])
+        conn.commit()
+        cfg["peak_balance"] = peak
+        cfg["peak_account_type"] = cfg["account_type"]
+    return peak
+
+
+def check_guards(cur, cfg: Dict[str, Any], balance: float):
+    """Límite diario, pausa por racha, horario y tope de caída (mismas reglas que el panel)."""
+    now = time.time()
+    tz = int(cfg.get("tz_offset_minutes") or 0)
+    day_start = datetime.fromtimestamp(local_day_start_sec(now, tz), timezone.utc).replace(tzinfo=None)
+    cur.execute(
+        "SELECT COUNT(*) AS n FROM trade_log WHERE user_id = %s AND account_type = %s AND opened_at >= %s",
+        (cfg["user_id"], cfg["account_type"], day_start),
+    )
+    trades_today = int(cur.fetchone()["n"])
+    return evaluate_guards(
+        GuardConfig(
+            max_trades_per_day=int(cfg.get("max_trades_per_day") or 0),
+            trading_hours_start=int(cfg.get("trading_hours_start") or 0),
+            trading_hours_end=int(cfg.get("trading_hours_end") or 0),
+            tz_offset_minutes=tz,
+            max_drawdown_pct=float(cfg.get("max_drawdown_pct") or 0),
+        ),
+        GuardState(
+            now_sec=now,
+            trades_today=trades_today,
+            paused_until_sec=_to_epoch(cfg.get("paused_until")),
+            balance=balance,
+            peak_balance=float(cfg.get("peak_balance") or 0),
+        ),
+    )
+
+
 def resolve_pairs(
     adapter: IQOptionAdapter, cfg: Dict[str, Any]
 ) -> List[Tuple[str, str, float]]:
@@ -466,6 +525,23 @@ def run_auto_trading(cur, conn, sess, cfg, balance) -> None:
         conn.commit()
         return
 
+    update_peak(cur, conn, cfg, balance)
+    guard = check_guards(cur, cfg, balance)
+    if guard.action == "stop":
+        fail_and_stop(cur, conn, user_id, guard.reason or "Detenido por control de riesgo.", status="paused_risk")
+        logger.warning("%s", guard.reason)
+        return
+    if guard.action == "wait":
+        update_config(
+            cur,
+            user_id,
+            current_balance=balance,
+            worker_status="connected",
+            worker_message=f"Conectado ({cfg['account_type']}) | {guard.reason}",
+        )
+        conn.commit()
+        return
+
     # Solo se entra en los primeros segundos de una vela nueva (sin repintado).
     if bool(cfg.get("candle_sync_mode", True)) and sec_in_bar > 6:
         update_config(
@@ -557,6 +633,19 @@ def run_auto_trading(cur, conn, sess, cfg, balance) -> None:
         elif result == "LOSS":
             wins, losses, last_win = 0, losses + 1, 0.0
 
+        pause_until, losses = pause_after_loss(
+            losses, int(cfg.get("loss_streak_pause") or 0), int(cfg.get("pause_minutes") or 30), time.time()
+        )
+        pause_note = ""
+        if pause_until is not None:
+            update_config(
+                cur,
+                user_id,
+                paused_until=datetime.fromtimestamp(pause_until, timezone.utc).replace(tzinfo=None),
+            )
+            pause_note = f" | Racha de {cfg.get('loss_streak_pause')} pérdidas: pausa de {cfg.get('pause_minutes')} min"
+            logger.info("Pausa por racha de pérdidas hasta %s", datetime.fromtimestamp(pause_until))
+
         cur.execute(
             "UPDATE trade_log SET status = %s, profit = %s, exit_price = %s, closed_at = NOW() WHERE id = %s",
             (result, profit, exit_price, trade_id),
@@ -568,9 +657,10 @@ def run_auto_trading(cur, conn, sess, cfg, balance) -> None:
             consecutive_wins=wins,
             consecutive_losses=losses,
             last_win_profit=last_win,
-            worker_message=f"Resultado {asset}: {result} ({profit:+.2f} USD) | Saldo: {new_balance:.2f} USD",
+            worker_message=f"Resultado {asset}: {result} ({profit:+.2f} USD) | Saldo: {new_balance:.2f} USD{pause_note}",
         )
         conn.commit()
+        update_peak(cur, conn, cfg, new_balance)
         logger.info("Resultado %s: %s %+.2f USD", asset, result, profit)
         return  # una operación por ciclo
 

@@ -105,6 +105,30 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
+  // Action: reanudar ya, sin esperar a que termine la pausa por racha de pérdidas.
+  if (body.action === "clear_pause") {
+    await db
+      .update(botConfig)
+      .set({ pausedUntil: null, workerMessage: "Pausa cancelada manualmente.", updatedAt: new Date() })
+      .where(eq(botConfig.userId, session.user.id));
+    return NextResponse.json({ ok: true });
+  }
+
+  // Action: tomar el saldo actual como nuevo máximo (reinicia el tope de caída total).
+  if (body.action === "reset_peak") {
+    await db
+      .update(botConfig)
+      .set({
+        peakBalance: current.currentBalance,
+        peakAccountType:
+          current.executionMode === "CLOUD_DEMO" ? "CLOUD_DEMO" : current.accountType,
+        workerMessage: `Saldo máximo reiniciado a ${current.currentBalance.toFixed(2)}.`,
+        updatedAt: new Date(),
+      })
+      .where(eq(botConfig.userId, session.user.id));
+    return NextResponse.json({ ok: true });
+  }
+
   // Action: Toggle Bot On/Off
   if (body.action === "toggle_bot") {
     const nextRun =
@@ -263,6 +287,24 @@ export async function POST(request: NextRequest) {
   }
   if (typeof body.dailyStopWinPct === "number") {
     updates.dailyStopWinPct = Math.max(1, Math.min(100, body.dailyStopWinPct));
+  }
+  const intIn = (v: unknown, min: number, max: number) =>
+    typeof v === "number" && Number.isFinite(v)
+      ? Math.max(min, Math.min(max, Math.round(v)))
+      : undefined;
+  const guardUpdates = {
+    maxTradesPerDay: intIn(body.maxTradesPerDay, 0, 500),
+    lossStreakPause: intIn(body.lossStreakPause, 0, 20),
+    pauseMinutes: intIn(body.pauseMinutes, 1, 1440),
+    tradingHoursStart: intIn(body.tradingHoursStart, 0, 23),
+    tradingHoursEnd: intIn(body.tradingHoursEnd, 0, 23),
+    tzOffsetMinutes: intIn(body.tzOffsetMinutes, -840, 840),
+  };
+  for (const [k, v] of Object.entries(guardUpdates)) {
+    if (v !== undefined) updates[k] = v;
+  }
+  if (typeof body.maxDrawdownPct === "number" && Number.isFinite(body.maxDrawdownPct)) {
+    updates.maxDrawdownPct = Math.max(0, Math.min(90, body.maxDrawdownPct));
   }
   if (typeof body.dailyStopLossPct === "number") {
     updates.dailyStopLossPct = Math.max(1, Math.min(50, body.dailyStopLossPct));

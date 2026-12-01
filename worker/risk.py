@@ -112,3 +112,91 @@ def evaluate_risk(inp: RiskInput) -> RiskDecision:
         daily_pnl_pct=daily_pnl_pct,
         remaining_loss_budget=round(remaining_loss_budget, 2),
     )
+
+
+# ============================================================================
+# Controles de riesgo adicionales (deben coincidir con src/lib/risk.ts)
+# ============================================================================
+
+
+@dataclass
+class GuardConfig:
+    max_trades_per_day: int  # 0 = sin límite
+    trading_hours_start: int  # 0-23 hora local
+    trading_hours_end: int  # si inicio == fin, todo el día
+    tz_offset_minutes: int  # como Date.getTimezoneOffset() del navegador
+    max_drawdown_pct: float  # 0 = sin tope
+
+
+@dataclass
+class GuardState:
+    now_sec: float
+    trades_today: int
+    paused_until_sec: Optional[float]
+    balance: float
+    peak_balance: float
+
+
+@dataclass
+class GuardDecision:
+    allowed: bool
+    action: str  # "trade" | "wait" | "stop"
+    reason: Optional[str] = None
+
+
+def local_hour(now_sec: float, tz_offset_minutes: int) -> int:
+    local = int(now_sec) - tz_offset_minutes * 60
+    return (local % 86400) // 3600
+
+
+def local_day_start_sec(now_sec: float, tz_offset_minutes: int) -> int:
+    local = int(now_sec) - tz_offset_minutes * 60
+    return (local // 86400) * 86400 + tz_offset_minutes * 60
+
+
+def is_within_trading_hours(hour: int, start: int, end: int) -> bool:
+    if start == end:
+        return True
+    return start <= hour < end if start < end else (hour >= start or hour < end)
+
+
+def evaluate_guards(cfg: GuardConfig, st: GuardState) -> GuardDecision:
+    if cfg.max_drawdown_pct > 0 and st.peak_balance > 0:
+        floor = st.peak_balance * (1 - cfg.max_drawdown_pct / 100.0)
+        if st.balance <= floor:
+            dd = (st.peak_balance - st.balance) / st.peak_balance * 100.0
+            return GuardDecision(
+                False,
+                "stop",
+                f"Tope de caída total alcanzado: -{dd:.1f}% desde el máximo ({st.peak_balance:.2f}). Bot detenido.",
+            )
+    if st.paused_until_sec is not None and st.paused_until_sec > st.now_sec:
+        mins = -(-int(st.paused_until_sec - st.now_sec) // 60)  # techo
+        return GuardDecision(False, "wait", f"En pausa por racha de pérdidas: se reanuda en {mins} min.")
+    hour = local_hour(st.now_sec, cfg.tz_offset_minutes)
+    if not is_within_trading_hours(hour, cfg.trading_hours_start, cfg.trading_hours_end):
+        return GuardDecision(
+            False,
+            "wait",
+            f"Fuera del horario permitido ({cfg.trading_hours_start}:00–{cfg.trading_hours_end}:00). Esperando.",
+        )
+    if cfg.max_trades_per_day > 0 and st.trades_today >= cfg.max_trades_per_day:
+        return GuardDecision(
+            False,
+            "wait",
+            f"Límite diario alcanzado ({st.trades_today}/{cfg.max_trades_per_day} operaciones). Se reanuda mañana.",
+        )
+    return GuardDecision(True, "trade")
+
+
+def pause_after_loss(
+    consecutive_losses: int, loss_streak_pause: int, pause_minutes: int, now_sec: float
+):
+    """Devuelve (pausa_hasta_seg | None, rachas_de_pérdida)."""
+    if loss_streak_pause > 0 and consecutive_losses >= loss_streak_pause:
+        return now_sec + max(1, pause_minutes) * 60, 0
+    return None, consecutive_losses
+
+
+def next_peak(peak_balance: float, peak_account_type: Optional[str], balance: float, account_type: str) -> float:
+    return max(peak_balance, balance) if peak_account_type == account_type else balance
