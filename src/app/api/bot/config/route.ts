@@ -89,6 +89,22 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
+  // Action: Cambio rápido de cuenta / método desde el recuadro de conexión.
+  if (body.action === "quick_set") {
+    const quick: Record<string, unknown> = { updatedAt: new Date() };
+    if (body.accountType === "PRACTICE" || body.accountType === "REAL") {
+      quick.accountType = body.accountType;
+    }
+    if (body.iqAuthMethod === "PASSWORD" || body.iqAuthMethod === "SSID") {
+      quick.iqAuthMethod = body.iqAuthMethod;
+    }
+    await db
+      .update(botConfig)
+      .set(quick)
+      .where(eq(botConfig.userId, session.user.id));
+    return NextResponse.json({ ok: true });
+  }
+
   // Action: Toggle Bot On/Off
   if (body.action === "toggle_bot") {
     const nextRun =
@@ -99,7 +115,22 @@ export async function POST(request: NextRequest) {
       (current.executionMode === "IQ_WORKER" ||
         current.executionMode === "IQ_SIGNAL_ONLY")
     ) {
-      const method = current.iqAuthMethod || "PASSWORD";
+      let method = current.iqAuthMethod || "PASSWORD";
+      const hasPassword = Boolean(current.iqEmail && current.iqPasswordEncrypted);
+      const hasSsid = Boolean(current.iqSsidEncrypted);
+
+      // Si el método elegido no tiene datos pero el otro sí, usa el que funciona
+      // en lugar de bloquear al usuario.
+      if (method === "SSID" && !hasSsid && hasPassword) method = "PASSWORD";
+      if (method === "PASSWORD" && !hasPassword && hasSsid) method = "SSID";
+      if (method !== current.iqAuthMethod) {
+        await db
+          .update(botConfig)
+          .set({ iqAuthMethod: method })
+          .where(eq(botConfig.userId, session.user.id));
+        current.iqAuthMethod = method;
+      }
+
       if (method === "SSID" && !current.iqSsidEncrypted) {
         return NextResponse.json(
           {

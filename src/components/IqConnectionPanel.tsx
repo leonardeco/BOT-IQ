@@ -89,11 +89,16 @@ export function IqConnectionPanel({
   connection,
   onSubmit2fa,
   onOpenSettings,
+  onQuickSet,
 }: {
   config: PanelConfig;
   connection: ConnectionInfo;
   onSubmit2fa: (code: string) => Promise<boolean>;
   onOpenSettings: () => void;
+  onQuickSet: (patch: {
+    accountType?: "PRACTICE" | "REAL";
+    iqAuthMethod?: "PASSWORD" | "SSID";
+  }) => void;
 }) {
   const [code, setCode] = useState("");
   const [sending, setSending] = useState(false);
@@ -119,10 +124,14 @@ export function IqConnectionPanel({
   }
 
   const status = overallStatus(config, connection);
+  const hasPasswordCreds = Boolean(config.iqEmail) && config.hasIqPassword;
   const hasCredentials =
-    config.iqAuthMethod === "SSID"
-      ? config.hasIqSsid
-      : Boolean(config.iqEmail) && config.hasIqPassword;
+    config.iqAuthMethod === "SSID" ? config.hasIqSsid : hasPasswordCreds;
+  // Eligió un método sin datos pero el otro sí está guardado.
+  const methodMismatch =
+    !hasCredentials &&
+    ((config.iqAuthMethod === "SSID" && hasPasswordCreds) ||
+      (config.iqAuthMethod !== "SSID" && config.hasIqSsid));
   const sessionReady = connection.engineOnline && config.isRunning && config.workerStatus === "connected";
   const balance = connection.liveBalance ?? config.currentBalance;
   const realAutoTrading = config.accountType === "REAL" && config.executionMode === "IQ_WORKER";
@@ -165,6 +174,17 @@ export function IqConnectionPanel({
             hint={
               hasCredentials ? (
                 config.iqAuthMethod === "SSID" ? "Token SSID cifrado." : `${config.iqEmail} · clave cifrada.`
+              ) : methodMismatch ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onQuickSet({ iqAuthMethod: config.iqAuthMethod === "SSID" ? "PASSWORD" : "SSID" })
+                  }
+                  className="text-cyan-300 hover:underline text-left"
+                >
+                  Tienes datos guardados para el otro método. Usar{" "}
+                  {config.iqAuthMethod === "SSID" ? "Correo + Clave" : "Token SSID"} →
+                </button>
               ) : (
                 <button type="button" onClick={onOpenSettings} className="text-cyan-300 hover:underline">
                   Guarda tu correo y clave de IQ Option →
@@ -206,14 +226,27 @@ export function IqConnectionPanel({
         <div className="space-y-3">
           <div className="grid grid-cols-2 gap-2">
             <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800">
-              <p className="text-[10px] uppercase tracking-wider text-slate-500">Cuenta</p>
-              <p
-                className={`text-sm font-bold ${
-                  config.accountType === "REAL" ? "text-emerald-300" : "text-amber-300"
-                }`}
-              >
-                {config.accountType === "REAL" ? "REAL" : "PRACTICE (Demo)"}
-              </p>
+              <p className="text-[10px] uppercase tracking-wider text-slate-500 mb-1.5">Cuenta</p>
+              <div className="grid grid-cols-2 gap-1">
+                {(["PRACTICE", "REAL"] as const).map((acc) => (
+                  <button
+                    key={acc}
+                    type="button"
+                    disabled={config.isRunning}
+                    title={config.isRunning ? "Detén el bot para cambiar de cuenta" : undefined}
+                    onClick={() => config.accountType !== acc && onQuickSet({ accountType: acc })}
+                    className={`py-1.5 rounded-lg border text-[11px] font-bold transition disabled:cursor-not-allowed ${
+                      config.accountType === acc
+                        ? acc === "PRACTICE"
+                          ? "bg-amber-500/20 border-amber-500 text-amber-300"
+                          : "bg-emerald-500/20 border-emerald-500 text-emerald-300"
+                        : "bg-transparent border-slate-800 text-slate-500 hover:text-slate-300"
+                    }`}
+                  >
+                    {acc === "PRACTICE" ? "DEMO" : "REAL"}
+                  </button>
+                ))}
+              </div>
             </div>
             <div className="p-3 rounded-xl bg-[#070b14] border border-slate-800">
               <p className="text-[10px] uppercase tracking-wider text-slate-500">

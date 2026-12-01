@@ -294,8 +294,12 @@ export function TradingDashboard({
     [selectedPair, router]
   );
 
+  // Solo la primera carga copia la config del servidor al formulario. Cambiar de
+  // par recrea fetchState y antes reiniciaba el formulario, borrando cambios sin guardar.
+  const didInitialSyncRef = useRef(false);
   useEffect(() => {
-    fetchState(true);
+    fetchState(!didInitialSyncRef.current);
+    didInitialSyncRef.current = true;
   }, [fetchState]);
 
   // Real-time 1-second candle countdown clock so user knows exact second to enter
@@ -351,6 +355,17 @@ export function TradingDashboard({
     try {
       const nextRunning = !data.config.isRunning;
 
+      if (
+        nextRunning &&
+        form.executionMode === "IQ_WORKER" &&
+        form.accountType === "REAL" &&
+        !window.confirm(
+          "Vas a iniciar auto-trading con DINERO REAL en IQ Option. ¿Seguro? (Recomendado: PRACTICE)"
+        )
+      ) {
+        return;
+      }
+
       // Auto-save any pending form changes before starting the bot
       if (nextRunning) {
         const savePayload: Record<string, unknown> = { ...form };
@@ -365,10 +380,16 @@ export function TradingDashboard({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(savePayload),
         });
-        if (saveRes.ok) {
-          setIqPasswordInput("");
-          setIqSsidInput("");
+        if (!saveRes.ok) {
+          const errJson = await saveRes.json().catch(() => ({}));
+          notify(
+            "err",
+            errJson.error || "No se pudo guardar la configuración; el bot no se inició."
+          );
+          return;
         }
+        setIqPasswordInput("");
+        setIqSsidInput("");
       }
 
       const res = await fetch("/api/bot/config", {
@@ -402,6 +423,32 @@ export function TradingDashboard({
     } finally {
       setSaving(false);
     }
+  }
+
+  // Cambia cuenta o método y lo guarda al instante (sin depender de «Guardar»).
+  async function handleQuickSet(patch: {
+    accountType?: "PRACTICE" | "REAL";
+    iqAuthMethod?: "PASSWORD" | "SSID";
+  }) {
+    setForm((prev) => (prev ? { ...prev, ...patch } : prev));
+    const res = await fetch("/api/bot/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "quick_set", ...patch }),
+    });
+    if (!res.ok) {
+      notify("err", "No se pudo guardar el cambio. Inténtalo de nuevo.");
+      return;
+    }
+    if (patch.accountType) {
+      notify(
+        "ok",
+        patch.accountType === "PRACTICE"
+          ? "Cuenta PRACTICE (demo) guardada."
+          : "Cuenta REAL guardada."
+      );
+    }
+    await fetchState(false);
   }
 
   async function handleSubmit2fa(code: string): Promise<boolean> {
@@ -702,6 +749,7 @@ export function TradingDashboard({
           connection={data.connection}
           onSubmit2fa={handleSubmit2fa}
           onOpenSettings={openBrokerSettings}
+          onQuickSet={handleQuickSet}
         />
 
         {/* ============================================================ */}
@@ -1582,9 +1630,7 @@ export function TradingDashboard({
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
-                      onClick={() =>
-                        setForm({ ...form, accountType: "PRACTICE" })
-                      }
+                      onClick={() => handleQuickSet({ accountType: "PRACTICE" })}
                       className={`py-2 rounded-xl border text-xs font-bold ${
                         form.accountType === "PRACTICE"
                           ? "bg-amber-500/20 border-amber-500 text-amber-300"
@@ -1595,7 +1641,7 @@ export function TradingDashboard({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setForm({ ...form, accountType: "REAL" })}
+                      onClick={() => handleQuickSet({ accountType: "REAL" })}
                       className={`py-2 rounded-xl border text-xs font-bold ${
                         form.accountType === "REAL"
                           ? "bg-emerald-500/20 border-emerald-500 text-emerald-300"
@@ -1613,9 +1659,7 @@ export function TradingDashboard({
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          setForm({ ...form, iqAuthMethod: "PASSWORD" })
-                        }
+                        onClick={() => handleQuickSet({ iqAuthMethod: "PASSWORD" })}
                         className={`py-2 rounded-xl border text-xs font-semibold ${
                           form.iqAuthMethod === "PASSWORD"
                             ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"
@@ -1626,9 +1670,7 @@ export function TradingDashboard({
                       </button>
                       <button
                         type="button"
-                        onClick={() =>
-                          setForm({ ...form, iqAuthMethod: "SSID" })
-                        }
+                        onClick={() => handleQuickSet({ iqAuthMethod: "SSID" })}
                         className={`py-2 rounded-xl border text-xs font-semibold ${
                           form.iqAuthMethod === "SSID"
                             ? "bg-cyan-500/15 border-cyan-500/50 text-cyan-300"

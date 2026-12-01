@@ -490,6 +490,14 @@ def process_user(cur, conn, cfg: Dict[str, Any], sessions: Dict[str, UserSession
     user_id = cfg["user_id"]
     auth_method = str(cfg.get("iq_auth_method") or "PASSWORD").upper()
     exec_mode = str(cfg.get("execution_mode") or "IQ_WORKER")
+    has_password = bool(cfg.get("iq_email") and cfg.get("iq_password_encrypted"))
+    has_ssid = bool(cfg.get("iq_ssid_encrypted"))
+    # Usa el método que tenga datos si el elegido está vacío.
+    if auth_method == "SSID" and not has_ssid and has_password:
+        auth_method = "PASSWORD"
+    elif auth_method == "PASSWORD" and not has_password and has_ssid:
+        auth_method = "SSID"
+    cfg["iq_auth_method"] = auth_method
 
     if exec_mode == "IQ_WORKER" and cfg["account_type"] == "REAL" and not ALLOW_REAL:
         fail_and_stop(
