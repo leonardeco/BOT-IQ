@@ -68,6 +68,27 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
+  // Action: Enviar el código 2FA que IQ Option acaba de mandar por SMS/app.
+  // El motor lo lee en su siguiente ciclo y lo borra después de usarlo.
+  if (body.action === "submit_2fa") {
+    const code = String(body.code ?? "").replace(/\s+/g, "");
+    if (!/^\d{4,8}$/.test(code)) {
+      return NextResponse.json(
+        { error: "El código 2FA debe tener entre 4 y 8 dígitos." },
+        { status: 400 }
+      );
+    }
+    await db
+      .update(botConfig)
+      .set({
+        iqTwoFactorCode: code,
+        workerMessage: "Código 2FA enviado. Validando con IQ Option...",
+        updatedAt: new Date(),
+      })
+      .where(eq(botConfig.userId, session.user.id));
+    return NextResponse.json({ ok: true });
+  }
+
   // Action: Toggle Bot On/Off
   if (body.action === "toggle_bot") {
     const nextRun =
@@ -141,9 +162,6 @@ export async function POST(request: NextRequest) {
   }
   if (typeof body.iqSsid === "string" && body.iqSsid.trim().length > 0) {
     updates.iqSsidEncrypted = encryptSecret(sanitizeSsid(body.iqSsid));
-  }
-  if (typeof body.iqTwoFactorCode === "string") {
-    updates.iqTwoFactorCode = body.iqTwoFactorCode.trim() || null;
   }
   if (body.accountType === "PRACTICE" || body.accountType === "REAL") {
     updates.accountType = body.accountType;

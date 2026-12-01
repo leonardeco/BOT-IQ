@@ -3,5 +3,5 @@ cryptography>=43.0.0
 python-dotenv>=1.0.1
 numpy>=2.0.0
 requests>=2.32.0
-websocket-client>=1.8.0
+# iqoptionapi fija websocket-client==0.56; NO declarar otra versión aquí (rompe la instalación).
 git+https://github.com/iqoptionapi/iqoptionapi.git

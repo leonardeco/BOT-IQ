@@ -226,20 +226,21 @@ Abre `http://localhost:3000` en tu navegador.
 
 ### 3. Conectar el Motor Python con IQ Option
 
-Para operar sobre tu cuenta **`PRACTICE` (Demo)** o **`REAL`** de IQ Option desde tu red local (evitando filtros de IP de centros de datos en la nube):
+Vercel solo aloja el panel: no puede mantener una conexión abierta con IQ Option. La conexión real la hace el **motor Python en tu PC** (o un VPS), que lee la configuración de la misma base de datos Neon.
 
-1. Inicia sesión en tu panel web, entra a la pestaña **IQ Option**, selecciona **Conexión Directa IQ Option**, elige **`PRACTICE`**, guarda tu correo y clave de IQ Option.
-2. En Windows, ejecuta con doble clic:
-   ```bat
-   iniciar_motor_iq.bat
-   ```
-   *(O manualmente en Linux/macOS/Docker):*
-   ```bash
-   python -m venv worker/.venv
-   source worker/.venv/bin/activate
-   pip install -r worker/requirements.txt
-   python worker/bot_worker.py
-   ```
+1. En `.env.local` del PC usa el **mismo** `DATABASE_URL` y `CREDENTIALS_ENCRYPTION_KEY` que en Vercel (si la clave difiere, el motor no puede descifrar tu contraseña de IQ Option).
+2. Ejecuta `iniciar_motor_iq.bat` (instala todo la primera vez) y déjalo abierto. *(Linux/macOS/Docker: `python -m venv worker/.venv && worker/.venv/bin/pip install -r worker/requirements.txt && worker/.venv/bin/python worker/bot_worker.py`)*.
+3. En el panel web, pestaña **IQ Option**: elige *Auto-Trading Directo* o *Solo Pre-Alertas*, cuenta **`PRACTICE`**, guarda correo y clave, y pulsa **Iniciar Bot**.
+4. El recuadro **Conexión IQ Option** del panel te guía: credenciales → motor encendido → sesión iniciada. Si tu cuenta tiene 2FA, IQ Option envía un código y lo escribes ahí mismo.
+5. Cuando conecta, el gráfico muestra **velas, payout y Traders Mood reales** de IQ Option (insignia verde «IQ Option en vivo»); sin motor se ven precios simulados.
+
+| Variable (`.env.local` del PC) | Efecto |
+| :--- | :--- |
+| `IQ_ALLOW_REAL=true` | Permite auto-trading en cuenta **REAL**. Por defecto está bloqueado. |
+| `WORKER_USER_EMAIL=tu@correo` | El motor atiende solo a ese usuario del panel. |
+
+> `iqoptionapi` guarda la sesión en variables globales, por lo que **un motor atiende una sola cuenta de IQ Option a la vez**.
+> El script `iq_option_script.lua` es opcional: solo dibuja flechas en el gráfico propio de IQ Option; el bot funciona sin él.
 
 ---
 

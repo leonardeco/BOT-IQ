@@ -12,6 +12,10 @@ import {
   scanChartSignalMarkers,
 } from "@/lib/indicators";
 
+// El motor actualiza el latido cada ~2.5 s y las velas cada ~4 s.
+const ENGINE_FRESH_SEC = 30;
+const LIVE_DATA_FRESH_SEC = 45;
+
 function computeSimulatedMood(rsi: number, pair: string): number {
   const hash = pair.split("").reduce((a, c) => a + c.charCodeAt(0), 0);
   const offset = (hash % 11) - 5;
@@ -137,24 +141,45 @@ export async function GET(request: NextRequest) {
     lastWinProfit: cfg.lastWinProfit,
   });
 
+  // Estado del motor Python y de los datos reales de IQ Option
+  const now = Date.now();
+  const isIqMode = cfg.executionMode !== "CLOUD_DEMO";
+  const heartbeatAgeSec = cfg.lastHeartbeatAt
+    ? Math.max(0, Math.round((now - new Date(cfg.lastHeartbeatAt).getTime()) / 1000))
+    : null;
+  const engineOnline =
+    isIqMode && heartbeatAgeSec !== null && heartbeatAgeSec <= ENGINE_FRESH_SEC;
+  const snap = cfg.liveSnapshot;
+  const liveAgeSec = snap?.updatedAt
+    ? Math.max(0, Math.round((now - Date.parse(snap.updatedAt)) / 1000))
+    : null;
+  const useLiveData = Boolean(
+    isIqMode &&
+      snap &&
+      Array.isArray(snap.candles) &&
+      snap.candles.length >= 25 &&
+      liveAgeSec !== null &&
+      liveAgeSec <= LIVE_DATA_FRESH_SEC
+  );
+
   const selectedPair =
     request.nextUrl.searchParams.get("pair") ||
     cfg.activePairs?.[0] ||
     "EURUSD";
   const displayPair =
-    cfg.preferOtc &&
-    !selectedPair.endsWith("-OTC") &&
-    !selectedPair.startsWith("BTC") &&
-    !selectedPair.startsWith("ETH")
-      ? `${selectedPair}-OTC`
-      : selectedPair;
+    useLiveData && snap
+      ? snap.pair
+      : cfg.preferOtc &&
+          !selectedPair.endsWith("-OTC") &&
+          !selectedPair.startsWith("BTC") &&
+          !selectedPair.startsWith("ETH")
+        ? `${selectedPair}-OTC`
+        : selectedPair;
 
-  const candles = generateDemoCandles(
-    displayPair,
-    45,
-    cfg.timeframeSeconds || 60,
-    false
-  );
+  const candles =
+    useLiveData && snap
+      ? snap.candles
+      : generateDemoCandles(displayPair, 45, cfg.timeframeSeconds || 60, false);
   const analysis = analyzeCandles(candles, cfg.strategy, cfg.strategyParams);
   const chartMarkers = scanChartSignalMarkers(
     candles,
@@ -162,10 +187,10 @@ export async function GET(request: NextRequest) {
     cfg.strategyParams,
     34
   );
-  const tradersMoodCallPct = computeSimulatedMood(
-    analysis.indicators.rsi ?? 50,
-    displayPair
-  );
+  const tradersMoodCallPct =
+    useLiveData && snap
+      ? Math.round(snap.moodCallPct)
+      : computeSimulatedMood(analysis.indicators.rsi ?? 50, displayPair);
 
   // Build Multi-Asset Market Radar + Ranked Active Entry Signals
   const radarPairs = [
@@ -177,7 +202,7 @@ export async function GET(request: NextRequest) {
     "ETHUSD",
     "XAUUSD",
   ];
-  const radar = radarPairs.map((basePair, idx) => {
+  const simulatedRadar = radarPairs.map((basePair, idx) => {
     const fullPair =
       cfg.preferOtc && !basePair.startsWith("BTC") && !basePair.startsWith("ETH")
         ? `${basePair}-OTC`
@@ -208,18 +233,52 @@ export async function GET(request: NextRequest) {
     };
   });
 
+  // Con datos reales solo se muestra el par que transmite IQ Option: mezclarlo
+  // con pares simulados daría señales falsas.
+  const radar =
+    useLiveData && snap
+      ? [
+          {
+            basePair: snap.pair.replace("-OTC", ""),
+            pair: snap.pair,
+            payoutPct: Math.round(snap.payoutPct),
+            rsi: analysis.indicators.rsi ?? 50,
+            moodCallPct: tradersMoodCallPct,
+            signal: analysis.signal,
+            setupState: analysis.setupState,
+            confidence: analysis.confidence,
+            reason: analysis.reason,
+            entryPrice: candles[candles.length - 1]?.close ?? 0,
+          },
+        ]
+      : simulatedRadar;
+
   const activeEntrySignals = radar
     .filter((r) => r.signal !== null || r.setupState === "PREPARE")
     .sort((a, b) => b.confidence - a.confidence);
 
   // Never send encrypted secrets to browser
-  const { iqPasswordEncrypted, iqSsidEncrypted, ...safeConfig } = cfg;
+  const {
+    iqPasswordEncrypted,
+    iqSsidEncrypted,
+    liveSnapshot: _liveSnapshot,
+    ...safeConfig
+  } = cfg;
 
   return NextResponse.json({
     config: {
       ...safeConfig,
       hasIqPassword: Boolean(iqPasswordEncrypted),
       hasIqSsid: Boolean(iqSsidEncrypted),
+    },
+    connection: {
+      isIqMode,
+      engineOnline,
+      heartbeatAgeSec,
+      liveData: useLiveData,
+      liveAgeSec,
+      liveBalance: useLiveData && snap ? snap.balance : null,
+      liveMarket: useLiveData && snap ? snap.market : null,
     },
     stats: {
       totalTrades: closedTrades.length,
@@ -231,6 +290,7 @@ export async function GET(request: NextRequest) {
       riskPreview,
     },
     marketPreview: {
+      dataSource: useLiveData ? "iq_live" : "simulated",
       pair: displayPair,
       candles,
       analysis,

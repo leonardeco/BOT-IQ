@@ -30,6 +30,26 @@ export interface IndicatorsSnapshot {
   reason?: string;
 }
 
+/** Datos reales de IQ Option que publica el motor Python en cada ciclo. */
+export interface LiveSnapshot {
+  pair: string;
+  market: string;
+  payoutPct: number;
+  moodCallPct: number;
+  balance: number;
+  accountType: string;
+  timeframeSeconds: number;
+  candles: {
+    timestamp: number;
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  }[];
+  updatedAt: string;
+}
+
 // ==========================================
 // Better Auth Core Tables + Admin RBAC
 // ==========================================
@@ -169,6 +189,7 @@ export const botConfig = pgTable("bot_config", {
     "Listo en modo Demo (10,000 USD virtuales)"
   ),
   lastHeartbeatAt: timestamp("last_heartbeat_at"),
+  liveSnapshot: jsonb("live_snapshot").$type<LiveSnapshot>(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
 

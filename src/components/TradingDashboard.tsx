@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 import { authClient } from "@/lib/auth-client";
 import { CandlestickChart } from "./CandlestickChart";
+import { IqConnectionPanel, type ConnectionInfo } from "./IqConnectionPanel";
 import type {
   Candle,
   ChartSignalMarker,
@@ -145,7 +146,9 @@ interface DashboardStateResponse {
     netProfit: number;
     riskPreview: RiskDecision;
   };
+  connection: ConnectionInfo;
   marketPreview: {
+    dataSource: "iq_live" | "simulated";
     pair: string;
     candles: Candle[];
     analysis: SignalAnalysis;
@@ -399,6 +402,29 @@ export function TradingDashboard({
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleSubmit2fa(code: string): Promise<boolean> {
+    const res = await fetch("/api/bot/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "submit_2fa", code }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      notify("err", json.error || "No se pudo enviar el código 2FA.");
+      return false;
+    }
+    notify("ok", "Código enviado. El motor lo validará en unos segundos.");
+    await fetchState(false);
+    return true;
+  }
+
+  function openBrokerSettings() {
+    setActiveTab("broker");
+    document
+      .getElementById("config-center")
+      ?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
   async function handleSaveConfig(e?: React.FormEvent) {
@@ -671,6 +697,13 @@ export function TradingDashboard({
       )}
 
       <main className="max-w-7xl mx-auto px-3.5 sm:px-6 mt-4 sm:mt-6 space-y-4 sm:space-y-6">
+        <IqConnectionPanel
+          config={config}
+          connection={data.connection}
+          onSubmit2fa={handleSubmit2fa}
+          onOpenSettings={openBrokerSettings}
+        />
+
         {/* ============================================================ */}
         {/* LIVE ENTRY ASSISTANT HUD (¿CUÁNDO Y DÓNDE ENTRAR AHORA?)     */}
         {/* ============================================================ */}
@@ -908,7 +941,11 @@ export function TradingDashboard({
 
         {/* Live Multi-Asset Market Radar */}
         {marketPreview.radar && marketPreview.radar.length > 0 && (
-          <div className="flex lg:grid lg:grid-cols-7 gap-2 overflow-x-auto no-scrollbar pb-1">
+          <div
+            className={`flex gap-2 overflow-x-auto no-scrollbar pb-1 ${
+              marketPreview.radar.length >= 7 ? "lg:grid lg:grid-cols-7" : ""
+            }`}
+          >
             {marketPreview.radar.map((item) => {
               const active = selectedPair === item.basePair;
               const hasSig = item.signal !== null;
@@ -976,8 +1013,23 @@ export function TradingDashboard({
                 <h2 className="font-bold text-sm sm:text-base flex items-center gap-2">
                   <Activity className="w-4 h-4 text-emerald-400 shrink-0" />
                   Gráfico de Entradas (Flechas CALL / PUT)
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full border whitespace-nowrap ${
+                      marketPreview.dataSource === "iq_live"
+                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                        : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                    }`}
+                  >
+                    {marketPreview.dataSource === "iq_live"
+                      ? `● IQ Option en vivo · ${data.connection.liveMarket ?? ""}`
+                      : "Precios simulados"}
+                  </span>
                 </h2>
-                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                <div
+                  className={`flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5 ${
+                    marketPreview.dataSource === "iq_live" ? "hidden" : ""
+                  }`}
+                >
                   {AVAILABLE_PAIRS.map((p) => (
                     <button
                       key={p}
@@ -1034,7 +1086,10 @@ export function TradingDashboard({
           </div>
 
           {/* 4-Tab Configuration Center */}
-          <div className="lg:col-span-5 p-4 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800">
+          <div
+            id="config-center"
+            className="lg:col-span-5 p-4 sm:p-5 rounded-2xl bg-[#0f1626] border border-slate-800 scroll-mt-20"
+          >
             <div className="grid grid-cols-4 gap-1 p-1 rounded-xl bg-[#070b14] border border-slate-800 mb-4">
               <button
                 type="button"
@@ -1639,8 +1694,8 @@ export function TradingDashboard({
                         />
                       </div>
 
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="col-span-2">
+                      <div>
+                        <div>
                           <label className="block text-[11px] text-slate-400 mb-1">
                             Clave{" "}
                             {config.hasIqPassword && (
@@ -1678,23 +1733,11 @@ export function TradingDashboard({
                             </button>
                           </div>
                         </div>
-                        <div>
-                          <label className="block text-[11px] text-slate-400 mb-1">
-                            2FA (Opc.)
-                          </label>
-                          <input
-                            type="text"
-                            value={form.iqTwoFactorCode || ""}
-                            onChange={(e) =>
-                              setForm({
-                                ...form,
-                                iqTwoFactorCode: e.target.value,
-                              })
-                            }
-                            placeholder="SMS/App"
-                            className="w-full px-2.5 py-2.5 rounded-xl bg-[#070b14] border border-slate-700 text-base sm:text-xs"
-                          />
-                        </div>
+                        <p className="mt-2 text-[11px] text-slate-500 leading-relaxed">
+                          Si tu cuenta tiene verificación en dos pasos, IQ Option
+                          te enviará un código al iniciar el bot y lo escribes en
+                          el recuadro «Conexión IQ Option» de arriba.
+                        </p>
                       </div>
                     </>
                   )}
