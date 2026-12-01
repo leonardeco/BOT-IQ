@@ -116,11 +116,10 @@ class IQOptionAdapter:
         self.ssid = sanitize_ssid(ssid) if ssid else None
         self.api = IQ_Option(self.email, self.password)
         self.awaiting_2fa = False
-        self._active_candle_streams: Set[Tuple[str, int]] = set()
-        self._active_mood_streams: Set[str] = set()
-        self._market_cache_at = 0.0
-        self._open_map: Dict[str, Any] = {}
-        self._profits: Dict[str, Any] = {}
+        # activo -> (momento de la comprobación, abierto?)
+        self._open_cache: Dict[str, Tuple[float, bool]] = {}
+        self._mood_subscribed: Set[int] = set()
+        self._payout_cache: Dict[str, Tuple[float, float]] = {}
 
     # ------------------------------------------------------------------ conexión
 
@@ -160,10 +159,12 @@ class IQOptionAdapter:
             return False, _parse_reason(reason)
 
         self.awaiting_2fa = False
-        self.api.change_balance(self.account_type)
-        # Carga los códigos de activos actuales (incluye pares OTC nuevos).
-        _call_with_timeout(self.api.update_ACTIVES_OPCODE, 30, None)
-        self._market_cache_at = 0.0
+        # Nota: NO se llama a update_ACTIVES_OPCODE / get_all_open_time / get_all_profit:
+        # esos canales ya no responden y la librería entra en bucles de reconexión.
+        ok = _call_with_timeout(lambda: (self.api.change_balance(self.account_type), True)[1], 20, False)
+        if not ok:
+            return False, "IQ Option no confirmó la selección de cuenta (PRACTICE/REAL)."
+        self._open_cache.clear()
         return True, f"Conectado a IQ Option ({self.account_type})"
 
     def is_connected(self) -> bool:
@@ -181,8 +182,7 @@ class IQOptionAdapter:
             time.sleep(wait_sec)
             ok, _ = self.connect()
             if ok:
-                self._active_candle_streams.clear()
-                self._active_mood_streams.clear()
+                self._mood_subscribed.clear()
                 return True
         return False
 
@@ -194,63 +194,117 @@ class IQOptionAdapter:
 
     # ------------------------------------------------------------------ datos
 
+    def _ws(self):
+        """Objeto de bajo nivel de la librería (envía peticiones sin bucles infinitos)."""
+        return self.api.api
+
+    @staticmethod
+    def _wait_for(getter: Callable[[], Any], timeout: float, step: float = 0.05) -> Any:
+        """Espera hasta que `getter()` devuelva algo distinto de None, con límite."""
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            try:
+                value = getter()
+            except Exception:  # noqa: BLE001
+                value = None
+            if value is not None:
+                return value
+            time.sleep(step)
+        return None
+
     def get_balance(self) -> float:
         self.ensure_connected()
-        value = _call_with_timeout(self.api.get_balance, 15, None)
-        if value is None:
+        ws = self._ws()
+        ws.balances_raw = None
+        ws.get_balances()
+        raw = self._wait_for(lambda: ws.balances_raw, 15)
+        if not raw:
             raise RuntimeError("IQ Option no devolvió el saldo.")
-        return float(value)
+        for bal in raw.get("msg", []):
+            if bal.get("id") == global_value.balance_id:
+                return float(bal.get("amount", 0.0))
+        raise RuntimeError("No se encontró la cuenta seleccionada en la lista de saldos.")
 
     def asset_exists(self, asset: str) -> bool:
         return OP_code is not None and asset in OP_code.ACTIVES
 
     def get_traders_mood_call_pct(self, asset: str) -> float:
-        """Porcentaje de traders apostando a CALL (0-100)."""
-        self.ensure_connected()
+        """Porcentaje de traders apostando a CALL (0-100). Nunca bloquea: 50 si aún no hay dato."""
         if not self.asset_exists(asset):
             return 50.0
+        active_id = OP_code.ACTIVES[asset]
+        ws = self._ws()
         try:
-            if asset not in self._active_mood_streams:
-                self.api.start_mood_stream(asset)
-                self._active_mood_streams.add(asset)
-                time.sleep(0.4)
-            mood = float(self.api.get_traders_mood(asset))
-            return round(mood * 100.0, 1)
+            if active_id not in self._mood_subscribed:
+                ws.subscribe_Traders_mood(active_id, "turbo-option")
+                self._mood_subscribed.add(active_id)
+            value = self._wait_for(lambda: ws.traders_mood.get(active_id), 1.5)
+            return round(float(value) * 100.0, 1) if value is not None else 50.0
         except Exception:  # noqa: BLE001
             return 50.0
 
     def get_candles(
         self, asset: str, timeframe_seconds: int = 60, count: int = 50, include_open: bool = False
     ) -> List[Dict[str, Any]]:
-        """Velas ordenadas de la más antigua a la más reciente."""
+        """Velas ordenadas de la más antigua a la más reciente (petición directa, máx. 10 s)."""
         self.ensure_connected()
         if not self.asset_exists(asset):
             return []
-        raw = _call_with_timeout(
-            lambda: self.api.get_candles(asset, timeframe_seconds, count + 1, time.time()),
-            15,
-            [],
-        )
+        ws = self._ws()
+        ws.candles.candles_data = None
+        try:
+            ws.getcandles(OP_code.ACTIVES[asset], timeframe_seconds, count + 1, time.time())
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("No se pudieron pedir velas de %s: %s", asset, exc)
+            return []
+        raw = self._wait_for(lambda: ws.candles.candles_data, 10)
         if not raw or len(raw) < 2:
             return []
         return list(raw) if include_open else list(raw)[:-1]
 
-    def _refresh_market_info(self) -> None:
-        if time.time() - self._market_cache_at < MARKET_INFO_TTL_SECONDS and self._open_map:
-            return
-        open_map = _call_with_timeout(self.api.get_all_open_time, 30, None)
-        profits = _call_with_timeout(self.api.get_all_profit, 20, None)
-        if open_map is not None:
-            self._open_map = open_map
-        if profits is not None:
-            self._profits = profits
-        self._market_cache_at = time.time()
+    def is_market_open(self, asset: str) -> bool:
+        """
+        Un activo está abierto si su última vela de 1 min es reciente. Sustituye a
+        get_all_open_time, cuyo canal ya no responde. Se cachea 60 s por activo.
+        """
+        cached = self._open_cache.get(asset)
+        if cached and time.time() - cached[0] < MARKET_INFO_TTL_SECONDS:
+            return cached[1]
+        bars = self.get_candles(asset, 60, 3, include_open=True)
+        is_open = False
+        if bars:
+            last_from = int(bars[-1].get("from") or 0)
+            is_open = time.time() - last_from < 180
+        self._open_cache[asset] = (time.time(), is_open)
+        return is_open
 
-    def _is_open(self, market: str, pair: str) -> bool:
+    def get_digital_payout(self, asset: str) -> float:
+        """Payout digital en % (0 si IQ Option no lo informa en 4 s). Cacheado 60 s."""
+        if not self.asset_exists(asset):
+            return 0.0
+        cached = self._payout_cache.get(asset)
+        if cached and time.time() - cached[0] < MARKET_INFO_TTL_SECONDS:
+            return cached[1]
+        payout = self._fetch_digital_payout(asset)
+        self._payout_cache[asset] = (time.time(), payout)
+        return payout
+
+    def _fetch_digital_payout(self, asset: str) -> float:
+        ws = self._ws()
+        active_id = OP_code.ACTIVES[asset]
+        ws.digital_payout = None
+        value = None
         try:
-            return bool(self._open_map.get(market, {}).get(pair, {}).get("open", False))
-        except AttributeError:
-            return False
+            ws.subscribe_digital_price_splitter(active_id)
+            value = self._wait_for(lambda: ws.digital_payout, 4)
+        except Exception:  # noqa: BLE001
+            value = None
+        finally:
+            try:
+                ws.unsubscribe_digital_price_splitter(active_id)
+            except Exception:  # noqa: BLE001
+                pass
+        return float(value or 0)
 
     def resolve_open_asset_and_market(
         self,
@@ -259,37 +313,29 @@ class IQOptionAdapter:
         prefer_otc: bool,
         min_payout: int,
     ) -> Optional[Tuple[str, str, float]]:
-        """Devuelve (activo, mercado, payout%) del primer mercado abierto con payout suficiente."""
+        """
+        Devuelve (activo, mercado, payout%) del primer activo abierto. El payout digital
+        se consulta en vivo; si IQ Option no lo informa vale 0 (desconocido) y no se filtra.
+        """
         self.ensure_connected()
-        self._refresh_market_info()
-
         base = base_pair.replace("-OTC", "")
         candidates = [f"{base}-OTC", base] if prefer_otc else [base, f"{base}-OTC"]
         candidates = [c for c in candidates if self.asset_exists(c)]
 
-        if "digital" in allowed_markets:
-            for pair in candidates:
-                if self._is_open("digital", pair):
-                    payout = _call_with_timeout(lambda p=pair: self.api.get_digital_payout(p, 5), 8, 0)
-                    payout = float(payout or 0)
-                    if payout >= min_payout:
-                        return pair, "digital", round(payout, 1)
-
-        if "binary" in allowed_markets:
-            for pair in candidates:
-                if self._is_open("turbo", pair) or self._is_open("binary", pair):
-                    p_dict = self._profits.get(pair, {}) if hasattr(self._profits, "get") else {}
-                    raw_p = p_dict.get("turbo") or p_dict.get("binary") or 0
-                    payout = float(raw_p) * 100.0
-                    if payout >= min_payout:
-                        return pair, "binary", round(payout, 1)
-
-        for mkt in ("crypto", "forex"):
-            if mkt in allowed_markets:
-                for pair in [base]:
-                    if self._is_open(mkt, pair):
-                        return pair, mkt, 0.0
-
+        for pair in candidates:
+            if not self.is_market_open(pair):
+                continue
+            if "digital" in allowed_markets:
+                payout = self.get_digital_payout(pair)
+                if payout == 0 or payout >= min_payout:
+                    return pair, "digital", round(payout, 1)
+                logger.info("%s: payout digital %.0f%% < mínimo %d%%", pair, payout, min_payout)
+                continue
+            if "binary" in allowed_markets:
+                return pair, "binary", 0.0
+            for mkt in ("crypto", "forex"):
+                if mkt in allowed_markets and not pair.endswith("-OTC"):
+                    return pair, mkt, 0.0
         return None
 
     # ------------------------------------------------------------------ órdenes
@@ -307,13 +353,7 @@ class IQOptionAdapter:
         stake = round(float(stake), 2)
 
         if market_type == "digital":
-            outcome = _call_with_timeout(
-                lambda: self.api.buy_digital_spot_v2(asset, stake, action, expiration_minutes),
-                15,
-                (False, "sin respuesta"),
-            )
-            status, order_id = outcome
-            return bool(status) and order_id is not None, str(order_id)
+            return self._buy_digital(asset, stake, action, expiration_minutes)
 
         if market_type == "binary":
             outcome = _call_with_timeout(
@@ -356,6 +396,34 @@ class IQOptionAdapter:
         )
         status, order_id = outcome
         return bool(status), str(order_id)
+
+    def _buy_digital(self, asset: str, stake: float, action: str, duration: int) -> Tuple[bool, str]:
+        """Igual que buy_digital_spot_v2 de la librería, pero esperando la respuesta máx. 15 s."""
+        if not self.asset_exists(asset):
+            return False, f"Activo desconocido: {asset}"
+        from datetime import datetime, timedelta
+
+        from iqoptionapi.expiration import get_expiration_time  # type: ignore
+
+        ws = self._ws()
+        side = "C" if action == "call" else "P"
+        timestamp = int(ws.timesync.server_timestamp)
+        if duration == 1:
+            exp, _ = get_expiration_time(timestamp, duration)
+        else:
+            now_date = datetime.fromtimestamp(timestamp) + timedelta(minutes=1, seconds=30)
+            while not (now_date.minute % duration == 0 and time.mktime(now_date.timetuple()) - timestamp > 30):
+                now_date += timedelta(minutes=1)
+            exp = time.mktime(now_date.timetuple())
+        stamp = datetime.utcfromtimestamp(exp).strftime("%Y%m%d%H%M")
+        active_id = str(OP_code.ACTIVES[asset])
+        instrument_id = f"do{active_id}A{stamp[:8]}D{stamp[8:]}00T{duration}M{side}SPT"
+
+        request_id = ws.place_digital_option_v2(instrument_id, active_id, stake)
+        order_id = self._wait_for(lambda: ws.digital_option_placed_id.get(request_id), 15)
+        if isinstance(order_id, int):
+            return True, str(order_id)
+        return False, str(order_id or "IQ Option no confirmó la orden")
 
     def wait_result(
         self, order_id: str, market_type: str, timeout_seconds: int = 960

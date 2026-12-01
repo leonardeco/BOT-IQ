@@ -21,6 +21,7 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -396,7 +397,8 @@ def run_auto_trading(cur, conn, sess, cfg, balance) -> None:
         mood_call_pct = adapter.get_traders_mood_call_pct(asset)
         snapshot["tradersMoodCallPct"] = mood_call_pct
         snapshot["reason"] = reason
-        if use_mood:
+        # 50.0 exacto = IQ Option aún no envió el sentimiento: no se filtra con un dato inexistente.
+        if use_mood and mood_call_pct != 50.0:
             side_pct = mood_call_pct if sig == "CALL" else 100.0 - mood_call_pct
             if side_pct < min_mood_pct:
                 logger.info("Señal %s en %s filtrada por Traders Mood (%.1f%% < %d%%)", sig, asset, side_pct, min_mood_pct)
@@ -591,6 +593,32 @@ def process_active_users(conn: psycopg.Connection, sessions: Dict[str, UserSessi
                 conn.commit()
 
 
+def heartbeat_loop(db_url: str) -> None:
+    """
+    Latido independiente cada 5 s: aunque el ciclo principal esté esperando a IQ Option
+    (login, resultado de una orden), el panel sigue viendo el motor encendido.
+    """
+    conn: Optional[psycopg.Connection] = None
+    while not shutdown_event.is_set():
+        try:
+            if conn is None or conn.closed:
+                conn = psycopg.connect(db_url, autocommit=True)
+            conn.execute(
+                """
+                UPDATE bot_config bc SET last_heartbeat_at = NOW()
+                FROM "user" u
+                WHERE u.id = bc.user_id
+                  AND bc.execution_mode IN ('IQ_WORKER', 'IQ_SIGNAL_ONLY')
+                  AND (%s = '' OR LOWER(u.email) = %s)
+                """,
+                (WORKER_USER_EMAIL, WORKER_USER_EMAIL),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Latido fallido: %s", exc)
+            conn = None
+        shutdown_event.wait(timeout=5)
+
+
 def main() -> None:
     db_url = os.getenv("DATABASE_URL")
     if not db_url:
@@ -603,6 +631,7 @@ def main() -> None:
 
     sessions: Dict[str, UserSession] = {}
     conn: Optional[psycopg.Connection] = None
+    threading.Thread(target=heartbeat_loop, args=(db_url,), daemon=True, name="latido").start()
 
     while not shutdown_event.is_set():
         try:
